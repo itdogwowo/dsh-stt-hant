@@ -34,13 +34,15 @@ translation). Past incidents and the rules they produced live in
 The remote is optional. The plugin's core is the Traditional Chinese recognizer,
 and it works in three situations without any remote at all:
 
-1. **One recording-key set, keyboard or remote.** The console's "Recording keys"
-   card records one binding (and an optional stop key). A Bluetooth remote is
-   just another keyboard to the OS, so the same keys work from either device —
-   **no remote binding is required**. The card shows the current input device;
-   the keys record with that microphone, transcribe, convert to Traditional
-   Chinese and insert the result into the draft (or copy it, if asked). Push to
-   talk is available, and the binding is stored in the page's localStorage.
+1. **Recording keys: one row per action, two keys per row.** The console's
+   "Recording keys" card binds the "Start and stop" action (and an optional stop
+   key). A row takes **two keys** — one for the keyboard (an F-key) and one for
+   the remote (its voice button is a bare right Ctrl) — and either one triggers.
+   A Bluetooth remote is just another keyboard to the OS, so **no remote binding
+   is required**. The card shows the current input device; the keys record with
+   that microphone, transcribe, convert to Traditional Chinese and insert the
+   result into the draft (or type it into the focused window, or copy it). Push
+   to talk is available, and the bindings live in the page's localStorage.
 2. **Built-in voice input.** Pick `SenseVoice（繁體）` in DSH's voice input
    settings (設定 → 語音輸入 → 識別服務), or use the console's "Recognizers"
    card, which writes the same DSH setting. The composer's own microphone button

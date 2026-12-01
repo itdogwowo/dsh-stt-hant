@@ -52,6 +52,9 @@ window.__ModuleLoader__.load({
     /** Same-tab notification so the composer control follows the console's picker. */
     const MICROPHONE_EVENT = 'dsh-stt-hant:microphone'
 
+    /** How many keys one action may listen to: the keyboard one and the remote one. */
+    const MAX_BINDINGS = 2
+
     const store = {
       read(key, fallback) {
         try {
@@ -100,10 +103,13 @@ window.__ModuleLoader__.load({
     /**
      * Shared recording controls. `micSession` owns the microphone and the
      * transcript; this object owns the bindings and the keyboard/remote events.
+     *
+     * Each action holds a *list* of bindings: the keyboard key and the remote's
+     * button are different keys, and both must be able to start a recording.
      */
     const recordingKeys = {
-      toggle: normalizeBinding(store.read(STORAGE.recordToggle, '')),
-      stop: normalizeBinding(store.read(STORAGE.recordStop, '')),
+      toggle: normalizeBindings(store.read(STORAGE.recordToggle, '')),
+      stop: normalizeBindings(store.read(STORAGE.recordStop, '')),
       hold: store.read(STORAGE.recordHold, '') === '1',
       copyMode: store.read(STORAGE.recordCopy, store.read(LEGACY_HOTKEY_COPY, '') === '1' ? '1' : '') === '1',
       learning: null, // 'toggle' | 'stop' | null
@@ -124,11 +130,24 @@ window.__ModuleLoader__.load({
       },
       notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
       subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
-      save(which, binding) {
-        this[which] = binding
-        store.write(which === 'toggle' ? STORAGE.recordToggle : STORAGE.recordStop, binding === null ? '' : JSON.stringify(binding))
+      /** Write one action's list to its storage slot ('' when empty). */
+      persist(which) {
+        const list = this[which]
+        store.write(which === 'toggle' ? STORAGE.recordToggle : STORAGE.recordStop, list.length === 0 ? '' : JSON.stringify(list))
+      },
+      save(which, list) {
+        this[which] = list
+        this.persist(which)
         this.notify()
       },
+      add(which, binding) {
+        const kept = this[which].filter((existing) => !sameBinding(existing, binding))
+        this.save(which, [...kept, binding].slice(-MAX_BINDINGS))
+      },
+      remove(which, index) {
+        this.save(which, this[which].filter((_, position) => position !== index))
+      },
+      clear(which) { this.save(which, []) },
       setHold(value) {
         this.hold = value === true
         store.write(STORAGE.recordHold, this.hold ? '1' : '')
@@ -142,8 +161,8 @@ window.__ModuleLoader__.load({
       learn(which) { this.learning = which; this.notify() },
       cancelLearning() { this.learning = null; this.notify() },
       match(event) {
-        if (matchesBinding(this.toggle, event)) return 'toggle'
-        if (matchesBinding(this.stop, event)) return 'stop'
+        if (this.toggle.some((binding) => matchesBinding(binding, event))) return 'toggle'
+        if (this.stop.some((binding) => matchesBinding(binding, event))) return 'stop'
         return null
       },
       remember(event, matched) {
@@ -163,9 +182,16 @@ window.__ModuleLoader__.load({
         const which = this.learning
         if (which === null) return false
         const descriptor = describeBinding(event)
+        // A key can only serve one action: drop it from the other action's list.
         const other = which === 'toggle' ? 'stop' : 'toggle'
-        if (sameBinding(this[other], descriptor)) this.save(other, null)
-        this.save(which, descriptor)
+        const keptOther = this[other].filter((binding) => !sameBinding(binding, descriptor))
+        if (keptOther.length !== this[other].length) {
+          this[other] = keptOther
+          this.persist(other)
+        }
+        const kept = this[which].filter((binding) => !sameBinding(binding, descriptor))
+        this[which] = [...kept, descriptor].slice(-MAX_BINDINGS)
+        this.persist(which)
         this.learning = null
         this.notify()
         return true
@@ -210,15 +236,15 @@ window.__ModuleLoader__.load({
     // old key is left in place so a rollback to the previous bundle keeps working,
     // and the migration flag keeps a later "clear" from resurrecting it.
     if (store.read(STORAGE.recordMigrated, '') !== '1') {
-      if (recordingKeys.toggle !== null) {
+      if (recordingKeys.toggle.length > 0) {
         // An old remote binding already fills the first row; do not later
         // resurrect a cleared row from the legacy shortcut.
         store.write(STORAGE.recordMigrated, '1')
       } else {
         const legacy = normalizeBinding(store.read(LEGACY_HOTKEY, ''))
         if (legacy !== null) {
-          recordingKeys.toggle = legacy
-          store.write(STORAGE.recordToggle, JSON.stringify(legacy))
+          recordingKeys.toggle = [legacy]
+          store.write(STORAGE.recordToggle, JSON.stringify(recordingKeys.toggle))
           if (store.read(STORAGE.recordHold, '') === '') store.write(STORAGE.recordHold, '1')
           recordingKeys.hold = true
           store.write(STORAGE.recordMigrated, '1')
@@ -770,7 +796,9 @@ window.__ModuleLoader__.load({
       'recordingKeys.pressNow': '正在等按鍵：請按一下鍵盤或遙控器上想用的按鍵（按 Esc 取消）。',
       'recordingKeys.listening': '請按鍵…',
       'recordingKeys.conflict': '兩列綁了同一個鍵：「開始／停止」會優先。',
-      'recordingKeys.oneSet': '同一組按鍵用鍵盤或遙控器按都可以；不需要先綁定遙控器。建議綁 F 鍵或遙控器專用鍵，避免和打字衝突。',
+      'recordingKeys.oneSet': '每一列可以綁兩顆鍵：一顆鍵盤用、一顆遙控器用，兩顆都會觸發。不需要先綁定遙控器；建議用 F 鍵（鍵盤）和遙控器自己的按鍵，避免和打字衝突。',
+      'recordingKeys.addKey': '再綁一顆',
+      'recordingKeys.removeKey': '移除 {key}',
       'recordingKeys.modifier': '單獨一顆修飾鍵也綁得到（遙控器的語音鍵通常就是右 Ctrl）；綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。',
       'recordingKeys.recent': '最近收到的按鍵',
       'recordingKeys.remote': '遙控器只是另一把鍵盤：配對後它的按鍵會送到這個視窗。視窗要有焦點；媒體鍵可能被系統先截走。',
@@ -872,7 +900,6 @@ window.__ModuleLoader__.load({
       'remoteMic.transport.poll': '事件流：輪詢備援',
 
       'remote.bind': '綁定',
-      'remote.rebind': '重新綁定',
       'remote.clear': '清除',
       'remote.clearAll': '全部清除',
       'remote.unbound': '未綁定',
@@ -995,7 +1022,9 @@ window.__ModuleLoader__.load({
       'recordingKeys.pressNow': 'Waiting for a key: press the key you want on the keyboard or the remote (Esc cancels).',
       'recordingKeys.listening': 'Press a key…',
       'recordingKeys.conflict': 'Both rows are bound to the same key; “Start and stop” wins.',
-      'recordingKeys.oneSet': 'The same keys work from the keyboard or the remote; no remote binding is required. Prefer an F-key or a remote-only button so it does not collide with typing.',
+      'recordingKeys.oneSet': 'Each row takes two keys: one for the keyboard and one for the remote, and either one triggers. No remote binding is required; prefer an F-key for the keyboard and the remote’s own button, so typing stays unaffected.',
+      'recordingKeys.addKey': 'Bind another',
+      'recordingKeys.removeKey': 'Remove {key}',
       'recordingKeys.modifier': 'A lone modifier key can be bound too (the remote’s voice button is usually right Ctrl); bind the right-hand one, since the left-hand Ctrl/Shift collides with system shortcuts.',
       'recordingKeys.recent': 'Recent keys',
       'recordingKeys.remote': 'The remote is just another keyboard: once paired, its buttons reach this window. The window must be focused; media keys may be consumed by the system first.',
@@ -1097,7 +1126,6 @@ window.__ModuleLoader__.load({
       'remoteMic.transport.poll': 'Event stream: polling fallback',
 
       'remote.bind': 'Bind',
-      'remote.rebind': 'Rebind',
       'remote.clear': 'Clear',
       'remote.clearAll': 'Clear all',
       'remote.unbound': 'Not bound',
@@ -1239,6 +1267,32 @@ window.__ModuleLoader__.load({
         && left.key === right.key && left.code === right.code
         && left.ctrl === right.ctrl && left.alt === right.alt
         && left.shift === right.shift && left.meta === right.meta
+    }
+
+    /**
+     * Read one action's stored bindings. Older bundles stored a single object,
+     * so a bare descriptor is accepted and wrapped; duplicates are dropped.
+     */
+    function normalizeBindings(value) {
+      if (value === undefined || value === null || value === '') return []
+      let parsed = value
+      if (typeof value === 'string') {
+        try { parsed = JSON.parse(value) } catch { return [] }
+      }
+      const list = Array.isArray(parsed) ? parsed : [parsed]
+      const bindings = []
+      for (const item of list) {
+        const binding = normalizeBinding(item)
+        if (binding === null) continue
+        if (bindings.some((existing) => sameBinding(existing, binding))) continue
+        bindings.push(binding)
+      }
+      return bindings.slice(0, MAX_BINDINGS)
+    }
+
+    /** True when the same key is bound to both actions (only possible from old data). */
+    function bindingsConflict(left, right) {
+      return left.some((a) => right.some((b) => sameBinding(a, b)))
     }
 
     /** Text fields keep their keys: a bound key must never start a recording while typing. */
@@ -1621,6 +1675,11 @@ window.__ModuleLoader__.load({
         padding: 12px 0; border-bottom: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2)); }
       .stt-binding:last-of-type { border-bottom: none; padding-bottom: 0; }
       .stt-binding-label { min-width: 120px; font-size: 13px; font-weight: 550; }
+      .stt-binding-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .stt-chip { display: inline-flex; align-items: center; gap: 2px; }
+      .stt-chip-x { border: none; background: transparent; cursor: pointer; padding: 0 4px;
+        font-size: 13px; line-height: 1; color: var(--dsw-alias-text-3); }
+      .stt-chip-x:hover { color: var(--dsw-alias-state-error-primary); }
       .stt-binding-actions { margin-left: auto; display: flex; gap: 8px; }
       .stt-subrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 0 10px; }
       .stt-listening { padding: 11px 14px; border-radius: 12px; font-size: 12.5px; line-height: 1.6;
@@ -1861,8 +1920,10 @@ window.__ModuleLoader__.load({
       // The control reports the device the recording keys use, not whether a
       // remote happens to be bound: a microphone alone is a complete setup.
       const device = useMicrophoneLabel() || say('mic.default')
-      const key = keys.toggle ?? keys.stop
-      const keyText = key ? key.label : say('remoteVoice.noKey')
+      // Every bound trigger, so the tooltip shows both the keyboard key and the
+      // remote's button when the user bound one of each.
+      const keyLabels = (keys.toggle.length > 0 ? keys.toggle : keys.stop).map((binding) => binding.label)
+      const keyText = keyLabels.length > 0 ? keyLabels.join(' / ') : say('remoteVoice.noKey')
       const remoteText = snapshot.unavailable
         ? say('remoteVoice.unavailable')
         : status === null
@@ -2819,20 +2880,38 @@ window.__ModuleLoader__.load({
       const activeDeviceLabel = activeDevice?.label || say('mic.default')
 
       const recordingKeyRow = (which) => {
-        const binding = keysState[which]
+        const bindings = keysState[which]
         const listening = keysState.learning === which
+        const full = bindings.length >= MAX_BINDINGS
         return h('div', { key: which, className: 'stt-binding' },
           h('span', { className: 'stt-binding-label' }, say(which === 'toggle' ? 'recordingKeys.toggle' : 'recordingKeys.stop')),
-          h('code', { className: 'stt-code' }, binding ? binding.label : say('remote.unbound')),
+          h('div', { className: 'stt-binding-chips' },
+            bindings.length === 0
+              ? h('code', { className: 'stt-code' }, say('remote.unbound'))
+              : bindings.map((binding, index) => h('span', {
+                key: `${binding.code}-${index}`, className: 'stt-chip',
+              },
+                h('code', { className: 'stt-code' }, binding.label),
+                h('button', {
+                  type: 'button', className: 'stt-chip-x',
+                  'aria-label': say('recordingKeys.removeKey', { key: binding.label }),
+                  title: say('recordingKeys.removeKey', { key: binding.label }),
+                  onClick: () => { recordingKeys.remove(which, index) },
+                }, '×'),
+              )),
+          ),
           h('div', { className: 'stt-binding-actions' },
             h('button', {
               type: 'button', className: 'stt-btn', 'data-active': listening ? 'true' : 'false',
+              disabled: !listening && full,
               onClick: () => { if (listening) recordingKeys.cancelLearning(); else recordingKeys.learn(which) },
-            }, listening ? say('recordingKeys.listening') : binding ? say('remote.rebind') : say('remote.bind')),
-            binding
+            }, listening
+              ? say('recordingKeys.listening')
+              : bindings.length === 0 ? say('remote.bind') : say('recordingKeys.addKey')),
+            bindings.length > 0
               ? h('button', {
                 type: 'button', className: 'stt-btn',
-                onClick: () => { recordingKeys.save(which, null) },
+                onClick: () => { recordingKeys.clear(which) },
               }, say('remote.clear'))
               : null,
           ),
@@ -2860,8 +2939,8 @@ window.__ModuleLoader__.load({
           h('span', { className: 'stt-card-hint' }, say('recordingKeys.hint')),
         ),
         h('div', { className: 'stt-row' },
-          h(StatusPill, { tone: keysState.toggle || keysState.stop ? 'success' : 'muted' },
-            keysState.toggle || keysState.stop ? say('recordingKeys.ready') : say('recordingKeys.idle')),
+          h(StatusPill, { tone: keysState.toggle.length > 0 || keysState.stop.length > 0 ? 'success' : 'muted' },
+            keysState.toggle.length > 0 || keysState.stop.length > 0 ? say('recordingKeys.ready') : say('recordingKeys.idle')),
           h('span', { className: 'stt-note' }, say('recordingKeys.device', { device: activeDeviceLabel })),
           h('button', {
             type: 'button', className: 'stt-btn', 'data-small': 'true',
@@ -2894,17 +2973,17 @@ window.__ModuleLoader__.load({
         keysState.learning !== null
           ? h('div', { className: 'stt-listening' }, say('recordingKeys.pressNow'))
           : null,
-        sameBinding(keysState.toggle, keysState.stop)
+        bindingsConflict(keysState.toggle, keysState.stop)
           ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.conflict'))
           : null,
         h('div', { className: 'stt-row' },
           h('span', { className: 'stt-card-title' }, say('recordingKeys.recent')),
-          keysState.toggle || keysState.stop
+          keysState.toggle.length > 0 || keysState.stop.length > 0
             ? h('button', {
               type: 'button', className: 'stt-btn', style: { marginLeft: 'auto' },
               onClick: () => {
-                recordingKeys.save('toggle', null)
-                recordingKeys.save('stop', null)
+                recordingKeys.clear('toggle')
+                recordingKeys.clear('stop')
                 recordingKeys.cancelLearning()
               },
             }, say('remote.clearAll'))

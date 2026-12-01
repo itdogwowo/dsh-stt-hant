@@ -395,14 +395,47 @@ test('the remote’s bare right Ctrl can be bound and then triggers recording', 
   }
   down[0](press)
   const stored = JSON.parse(storage['dsh-stt-hant.remote.start'])
-  assert.equal(stored.key, 'Control', 'the lone modifier is stored')
-  assert.equal(stored.code, 'ControlRight', 'left and right Ctrl stay distinct')
+  assert.equal(stored.length, 1, 'one binding is stored')
+  assert.equal(stored[0].key, 'Control', 'the lone modifier is stored')
+  assert.equal(stored[0].code, 'ControlRight', 'left and right Ctrl stay distinct')
 
   // Matching ignores the modifier flags for a lone modifier, because a
   // platform may report Ctrl down or up on the Control keydown itself.
   down[0]({ ...press, ctrlKey: false })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(speech.catalogCalls, 1, 'the lone modifier starts the shared microphone session')
+})
+
+test('a keyboard key and the remote button can both trigger the same action', async () => {
+  const keyboard = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const remote = { key: 'Control', code: 'ControlRight', ctrl: true, alt: false, shift: false, meta: false, label: '⌃Control · ControlRight' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([keyboard, remote]) }
+  const speech = createSpeech()
+  const { plugin, listeners } = loadSandbox({ storage, speech })
+  const { ctx } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const down = [...(listeners.get('keydown') ?? [])]
+  const press = (key, code, extra = {}) => ({
+    key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null,
+    preventDefault() {}, stopPropagation() {}, ...extra,
+  })
+
+  // The keyboard key starts a recording.
+  down[0](press('F9', 'F9'))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, 1, 'the keyboard binding works')
+  // The fake microphone always fails, so the session ends in `error` and the
+  // next trigger starts a new attempt: a second catalog call proves the remote
+  // binding was recognised by the same matcher.
+  down[0](press('Control', 'ControlRight', { ctrlKey: true }))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, 2, 'the remote binding is recognised too')
 })
 
 test('every stt- class the components use is defined in the stylesheet', () => {
