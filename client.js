@@ -72,12 +72,26 @@ window.__ModuleLoader__.load({
     // so the same bindings serve both devices. Nothing here waits for a remote
     // to be bound: with only a microphone, these keys still record and insert.
 
-    /** Exact match, modifiers included. */
+    /**
+     * A binding whose key is itself a modifier, such as the remote's right Ctrl.
+     * The remote sends a bare modifier, so refusing these would make the one
+     * button it has impossible to bind.
+     */
+    function isModifierBinding(binding) {
+      return binding !== null && MODIFIER_KEYS.includes(binding.key)
+    }
+
+    /** Exact match, modifiers included; a lone modifier matches by key and code. */
     function matchesBinding(binding, event) {
-      return binding !== null
-        && binding.key === event.key
-        && (binding.code === '' || binding.code === event.code)
-        && binding.ctrl === (event.ctrlKey === true)
+      if (binding === null) return false
+      if (binding.key !== event.key) return false
+      if (binding.code !== '' && binding.code !== event.code) return false
+      // The modifier flags on a modifier's own keydown are platform-dependent
+      // (Windows reports Ctrl down for the Control keydown, some platforms do
+      // not), and no other key can produce the same key+code pair, so a lone
+      // modifier ignores the flags instead of matching unreliably.
+      if (isModifierBinding(binding)) return true
+      return binding.ctrl === (event.ctrlKey === true)
         && binding.alt === (event.altKey === true)
         && binding.shift === (event.shiftKey === true)
         && binding.meta === (event.metaKey === true)
@@ -144,7 +158,8 @@ window.__ModuleLoader__.load({
       },
       capture(event) {
         if (event.key === 'Escape') { this.cancelLearning(); return true }
-        if (MODIFIER_KEYS.includes(event.key)) return true
+        // A lone modifier is a legitimate trigger: the Xiaomi remote's voice
+        // button is a bare right Ctrl, and it is the only button it sends.
         const which = this.learning
         if (which === null) return false
         const descriptor = describeBinding(event)
@@ -755,7 +770,8 @@ window.__ModuleLoader__.load({
       'recordingKeys.pressNow': '正在等按鍵：請按一下鍵盤或遙控器上想用的按鍵（按 Esc 取消）。',
       'recordingKeys.listening': '請按鍵…',
       'recordingKeys.conflict': '兩列綁了同一個鍵：「開始／停止」會優先。',
-      'recordingKeys.oneSet': '同一組按鍵用鍵盤或遙控器按都可以；不需要先綁定遙控器。建議綁 F 鍵、修飾鍵或遙控器專用鍵，避免和打字衝突。',
+      'recordingKeys.oneSet': '同一組按鍵用鍵盤或遙控器按都可以；不需要先綁定遙控器。建議綁 F 鍵或遙控器專用鍵，避免和打字衝突。',
+      'recordingKeys.modifier': '單獨一顆修飾鍵也綁得到（遙控器的語音鍵通常就是右 Ctrl）；綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。',
       'recordingKeys.recent': '最近收到的按鍵',
       'recordingKeys.remote': '遙控器只是另一把鍵盤：配對後它的按鍵會送到這個視窗。視窗要有焦點；媒體鍵可能被系統先截走。',
       'recordingKeys.recording': '錄音中…',
@@ -979,7 +995,8 @@ window.__ModuleLoader__.load({
       'recordingKeys.pressNow': 'Waiting for a key: press the key you want on the keyboard or the remote (Esc cancels).',
       'recordingKeys.listening': 'Press a key…',
       'recordingKeys.conflict': 'Both rows are bound to the same key; “Start and stop” wins.',
-      'recordingKeys.oneSet': 'The same keys work from the keyboard or the remote; no remote binding is required. Prefer an F-key, a modified key or a remote-only button so it does not collide with typing.',
+      'recordingKeys.oneSet': 'The same keys work from the keyboard or the remote; no remote binding is required. Prefer an F-key or a remote-only button so it does not collide with typing.',
+      'recordingKeys.modifier': 'A lone modifier key can be bound too (the remote’s voice button is usually right Ctrl); bind the right-hand one, since the left-hand Ctrl/Shift collides with system shortcuts.',
       'recordingKeys.recent': 'Recent keys',
       'recordingKeys.remote': 'The remote is just another keyboard: once paired, its buttons reach this window. The window must be focused; media keys may be consumed by the system first.',
       'recordingKeys.recording': 'Recording…',
@@ -2859,6 +2876,7 @@ window.__ModuleLoader__.load({
         ),
         h('p', { className: 'stt-note' }, say('recordingKeys.deviceHint')),
         h('p', { className: 'stt-note' }, say('recordingKeys.oneSet')),
+        h('p', { className: 'stt-note' }, say('recordingKeys.modifier')),
         recordingKeyRow('toggle'),
         h('div', { className: 'stt-subrow' },
           h('label', { className: 'stt-toggle' },

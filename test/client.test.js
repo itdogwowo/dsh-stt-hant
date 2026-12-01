@@ -266,25 +266,13 @@ test('disposers returned by the registration effects are callable', () => {
   }
 })
 
-test('a bound recording key starts the microphone path even without a remote', async () => {
+/**
+ * Run the bundle in a vm with a fake window/document, as a real page would:
+ * localStorage, window listeners and a fake speech namespace.
+ * @returns the plugin factory plus the listeners the page installed.
+ */
+function loadSandbox({ storage = {}, speech, reactRecords } = {}) {
   let record
-  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
-  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify(key) }
-  const speech = {
-    catalogCalls: 0,
-    async catalog() {
-      speech.catalogCalls += 1
-      return {
-        ok: true,
-        value: {
-          providers: [{ id: 'sensevoice-local', preparation: { phase: 'ready' } }],
-          selection: { providerId: 'sensevoice-local', language: 'auto' },
-          maxDurationSeconds: 30,
-          maxAudioBytes: 0,
-        },
-      }
-    },
-  }
   const listeners = new Map()
   const window = {
     __ModuleLoader__: { load(value) { record = value } },
@@ -319,11 +307,38 @@ test('a bound recording key starts the microphone path even without a remote', a
   vm.createContext(sandbox)
   vm.runInContext(source, sandbox, { filename: 'client.js' })
   assert.ok(record, 'the bundle calls window.__ModuleLoader__.load')
-
   const plugin = record.factory((name) => {
-    if (name === 'react') return createReact()
+    if (name === 'react') return createReact(reactRecords)
     throw new Error(`unexpected require: ${name}`)
   })
+  return { record, plugin, listeners, storage }
+}
+
+/** A speech namespace whose catalog answers once, with a ready provider. */
+function createSpeech() {
+  const speech = {
+    catalogCalls: 0,
+    async catalog() {
+      speech.catalogCalls += 1
+      return {
+        ok: true,
+        value: {
+          providers: [{ id: 'sensevoice-local', preparation: { phase: 'ready' } }],
+          selection: { providerId: 'sensevoice-local', language: 'auto' },
+          maxDurationSeconds: 30,
+          maxAudioBytes: 0,
+        },
+      }
+    },
+  }
+  return speech
+}
+
+test('a bound recording key starts the microphone path even without a remote', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify(key) }
+  const speech = createSpeech()
+  const { plugin, listeners } = loadSandbox({ storage, speech })
   const { ctx } = createContext(speech)
   // `createContext` builds its own fake window-independent context; pass the
   // speech namespace through its inject hook so publishSpeech sees it.
@@ -346,6 +361,48 @@ test('a bound recording key starts the microphone path even without a remote', a
   // to reach the fake catalog before Recording reports "unavailable".
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(speech.catalogCalls, 1, 'the key starts the shared microphone session')
+})
+
+test('the remote’s bare right Ctrl can be bound and then triggers recording', async () => {
+  const storage = {}
+  const speech = createSpeech()
+  const panelElements = []
+  const { plugin, listeners } = loadSandbox({ storage, speech, reactRecords: panelElements })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+
+  const zh = state.dictionaries['stt-hant'].zh
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  assert.ok(panel, 'registers the console')
+  panel.component({ t: (key) => key })
+  const bindButton = panelElements.find(
+    (element) => element.type === 'button' && element.children.includes(zh['remote.bind']),
+  )
+  assert.ok(bindButton, 'the recording-key card renders a bind button')
+  bindButton.props.onClick()
+
+  const down = [...(listeners.get('keydown') ?? [])]
+  assert.equal(down.length, 1)
+  const press = {
+    key: 'Control', code: 'ControlRight', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null,
+    preventDefault() {}, stopPropagation() {},
+  }
+  down[0](press)
+  const stored = JSON.parse(storage['dsh-stt-hant.remote.start'])
+  assert.equal(stored.key, 'Control', 'the lone modifier is stored')
+  assert.equal(stored.code, 'ControlRight', 'left and right Ctrl stay distinct')
+
+  // Matching ignores the modifier flags for a lone modifier, because a
+  // platform may report Ctrl down or up on the Control keydown itself.
+  down[0]({ ...press, ctrlKey: false })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, 1, 'the lone modifier starts the shared microphone session')
 })
 
 test('every stt- class the components use is defined in the stylesheet', () => {
