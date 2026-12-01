@@ -810,7 +810,19 @@ window.__ModuleLoader__.load({
     const zh = {
       'panel.title': '語音輸入',
       'panel.subtitle': '麥克風・遙控器・語音辨識・繁體轉換',
-      'panel.intro': '直接測試整條語音鏈路：選識別服務、錄音，然後同時看到簡體原文與繁體結果。辨識仍由本機的 SenseVoice 完成，繁體轉換由宿主端的 sensevoice-hant provider 負責，音訊不會離開這台機器。',
+      'panel.intro': '由上而下就是完整的一條路：① 揀麥克風 ② 綁錄音鍵 ③ 揀文字去哪裡，之後就是按鍵講話。下面的「辨識與繁體」和「遙控器」是設定項，改一次就長期有效。',
+      'panel.step.mic': '麥克風',
+      'panel.step.keys': '錄音按鍵',
+      'panel.step.output': '輸出',
+      'panel.step.recognizer': '辨識與繁體',
+      'panel.step.remote': '遙控器（選配）',
+      'panel.diagnostics': '診斷：最近收到的按鍵',
+      'panel.flow.mic': '麥克風',
+      'panel.flow.keys': '錄音鍵',
+      'panel.flow.output': '輸出',
+      'panel.flow.noKey': '未綁定',
+      'panel.flow.hint': '按 {key} 開始講話，再按一次停止；辨識完的文字會送到上面第 ③ 步選的地方。',
+      'panel.flow.hintNoKey': '第 ② 步綁一顆錄音鍵，就可以開始講話。',
       'panel.refresh': '重新整理',
       'panel.status.connected': '語音服務已連線',
       'panel.status.connecting': '正在連線語音服務…',
@@ -839,11 +851,13 @@ window.__ModuleLoader__.load({
       'convert.variant.s2tw': '台灣字形（s2tw）',
       'convert.variant.s2t': '僅字形（s2t）',
       'section.providersHint': '選一個作為預設；選取會寫入 DSH 的語音設定。',
-      'section.recorder': '測試錄音',
+      'section.recorder': '麥克風與試錄',
+      'output.title': '輸出',
+      'output.hint': '辨識完的文字去哪裡：插入 DSH 對話草稿，或直接貼到你當時正在用的視窗。',
       'recordingKeys.title': '錄音按鍵（麥克風）',
       'recordingKeys.hint': '這裡的按鍵用下面「測試錄音」選的麥克風錄音，放開就辨識並插入草稿。鍵盤和遙控器都通：遙控器的按鍵對系統來說就是鍵盤按鍵。',
       'recordingKeys.device': '收音設備：{device}',
-      'recordingKeys.deviceHint': '要換麥克風，用下面的「測試錄音」卡；錄音按鍵會跟著換。',
+      'recordingKeys.deviceHint': '要換麥克風，用上面的「麥克風與試錄」卡；錄音按鍵會跟著換。',
       'recordingKeys.ready': '錄音按鍵已設定',
       'recordingKeys.idle': '尚未設定錄音按鍵',
       'recordingKeys.toggle': '開始／停止',
@@ -858,7 +872,6 @@ window.__ModuleLoader__.load({
       'recordingKeys.addKey': '再綁一顆',
       'recordingKeys.removeKey': '移除 {key}',
       'recordingKeys.modifier': '單獨一顆修飾鍵也綁得到（遙控器的語音鍵通常就是右 Ctrl）；綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。',
-      'recordingKeys.recent': '最近收到的按鍵',
       'recordingKeys.remote': '遙控器只是另一把鍵盤：配對後它的按鍵會送到這個視窗。視窗要有焦點；媒體鍵可能被系統先截走。',
       'recordingKeys.recording': '錄音中…',
       'recordingKeys.transcribing': '辨識中…',
@@ -873,7 +886,7 @@ window.__ModuleLoader__.load({
       'recordingKeys.injectCountdown': '{seconds} 秒後貼到前景視窗，現在切過去…',
       'recordingKeys.injected': '已貼到前景視窗',
       'recordingKeys.injectFailed': '注入失敗：',
-      'recordingKeys.injectEmpty': '先用「測試錄音」錄一段，才有文字可以注入。',
+      'recordingKeys.injectEmpty': '先用上面的「麥克風與試錄」錄一段，才有文字可以注入。',
       'recordingKeys.injectHint': '測試注入不會經過錄音鍵：它把上面「繁體結果」的文字貼到前景視窗，用來確認原生小幫手在你的電腦上能運作。',
 
       'provider.local': '本機',
@@ -1038,8 +1051,20 @@ window.__ModuleLoader__.load({
     /** English dictionary; mirrors the key set of `zh` exactly (a test enforces it). */
     const en = {
       'panel.title': 'Traditional Chinese voice',
-      'panel.subtitle': 'A test console for the Traditional Chinese speech pipeline',
-      'panel.intro': 'Exercise the whole speech path here: pick a recognizer, record, then read the raw (Simplified) transcript beside the Traditional result. Recognition stays on this machine with the bundled SenseVoice model; the host-side sensevoice-hant provider only rewrites the finished text. Audio never leaves the machine.',
+      'panel.subtitle': 'Microphone · remote · recognition · Traditional conversion',
+      'panel.intro': 'Top to bottom is the whole path: ① pick a microphone, ② bind a recording key, ③ choose where the text goes — then just press the key and speak. “Recognizers and conversion” and “Remote” below are settings you change once.',
+      'panel.step.mic': 'Microphone',
+      'panel.step.keys': 'Recording keys',
+      'panel.step.output': 'Output',
+      'panel.step.recognizer': 'Recognizers and conversion',
+      'panel.step.remote': 'Remote (optional)',
+      'panel.diagnostics': 'Diagnostics: recent keys',
+      'panel.flow.mic': 'Microphone',
+      'panel.flow.keys': 'Recording key',
+      'panel.flow.output': 'Output',
+      'panel.flow.noKey': 'not bound',
+      'panel.flow.hint': 'Press {key} to start talking and again to stop; the transcript goes to what step ③ selects.',
+      'panel.flow.hintNoKey': 'Bind a recording key in step ② and you can start talking.',
       'panel.refresh': 'Refresh',
       'panel.status.connected': 'Speech service connected',
       'panel.status.connecting': 'Connecting to the speech service…',
@@ -1068,11 +1093,13 @@ window.__ModuleLoader__.load({
       'convert.variant.s2tw': 'Taiwan characters (s2tw)',
       'convert.variant.s2t': 'Characters only (s2t)',
       'section.providersHint': 'Pick one as the default; the choice is written to the DSH speech settings.',
-      'section.recorder': 'Test recording',
+      'section.recorder': 'Microphone and test recording',
+      'output.title': 'Output',
+      'output.hint': 'Where the finished text goes: into the DSH draft, or straight into the window you are using.',
       'recordingKeys.title': 'Recording keys (microphone)',
       'recordingKeys.hint': 'These keys record with the microphone chosen under “Test recording” below and insert the transcript on release. The keyboard and the remote both work: the remote’s buttons are ordinary keyboard events to the system.',
       'recordingKeys.device': 'Input device: {device}',
-      'recordingKeys.deviceHint': 'Change the microphone in the “Test recording” card below; the recording keys follow it.',
+      'recordingKeys.deviceHint': 'Change the microphone in the “Microphone and test recording” card above; the recording keys follow it.',
       'recordingKeys.ready': 'Recording keys set',
       'recordingKeys.idle': 'No recording key yet',
       'recordingKeys.toggle': 'Start and stop',
@@ -1087,7 +1114,6 @@ window.__ModuleLoader__.load({
       'recordingKeys.addKey': 'Bind another',
       'recordingKeys.removeKey': 'Remove {key}',
       'recordingKeys.modifier': 'A lone modifier key can be bound too (the remote’s voice button is usually right Ctrl); bind the right-hand one, since the left-hand Ctrl/Shift collides with system shortcuts.',
-      'recordingKeys.recent': 'Recent keys',
       'recordingKeys.remote': 'The remote is just another keyboard: once paired, its buttons reach this window. The window must be focused; media keys may be consumed by the system first.',
       'recordingKeys.recording': 'Recording…',
       'recordingKeys.transcribing': 'Transcribing…',
@@ -1102,7 +1128,7 @@ window.__ModuleLoader__.load({
       'recordingKeys.injectCountdown': 'Typing into the focused window in {seconds}s — switch now…',
       'recordingKeys.injected': 'Typed into the focused window',
       'recordingKeys.injectFailed': 'Injection failed: ',
-      'recordingKeys.injectEmpty': 'Record something with “Test recording” first; there is no text to inject yet.',
+      'recordingKeys.injectEmpty': 'Record something in “Microphone and test recording” above; there is no text to inject yet.',
       'recordingKeys.injectHint': 'Test injection bypasses the recording keys: it types the result above into the focused window, which proves the native helper works on this machine.',
 
       'provider.local': 'On this machine',
@@ -1762,6 +1788,46 @@ window.__ModuleLoader__.load({
       .stt-toggle input:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,
         var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 
+      /* Numbered steps: the console reads top to bottom as one path. */
+      .stt-step { display: flex; align-items: center; gap: 10px; margin: 12px 0 -4px; }
+      .stt-step-num { display: inline-flex; align-items: center; justify-content: center;
+        width: 20px; height: 20px; flex: 0 0 auto; border-radius: 999px;
+        font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+        font-size: 11px; font-weight: 650; color: var(--dsw-alias-label-secondary);
+        background: var(--dsw-alias-bg-layer-2);
+        border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2)); }
+      .stt-step-name { font-size: 11px; font-weight: 650; letter-spacing: .12em;
+        text-transform: uppercase; color: var(--dsw-alias-label-secondary); }
+      .stt-step-line { flex: 1 1 auto; height: .5px;
+        background: var(--dsw-alias-border-l4, var(--dsw-alias-border-l2)); }
+
+      /* One-line summary of the whole chain: microphone → keys → output. */
+      .stt-flow { gap: 12px; }
+      .stt-flow-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .stt-flow-node { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+      .stt-flow-num { display: inline-flex; align-items: center; justify-content: center;
+        width: 17px; height: 17px; flex: 0 0 auto; border-radius: 999px;
+        font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+        font-size: 10px; font-weight: 650; color: var(--dsw-alias-brand-primary);
+        background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); }
+      .stt-flow-label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+        color: var(--dsw-alias-label-secondary); }
+      .stt-flow-arrow { font-size: 12px; color: var(--dsw-alias-text-3); }
+
+      /* Diagnostics fold away: they answer "why did my key not fire". */
+      .stt-details { padding: 14px 20px;
+        border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
+        border-radius: var(--dsw-radius-lg, 16px); background: var(--dsw-alias-bg-layer-1); }
+      .stt-details > summary { cursor: pointer; list-style: none;
+        font-size: 11px; font-weight: 650; letter-spacing: .12em; text-transform: uppercase;
+        color: var(--dsw-alias-label-secondary); }
+      .stt-details > summary::-webkit-details-marker { display: none; }
+      .stt-details > summary::before { content: '▸ '; }
+      .stt-details[open] > summary::before { content: '▾ '; }
+      .stt-details > summary:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,
+        var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+      .stt-details-body { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; }
+
       .stt-fatal { padding: 24px; font-size: 12.5px; line-height: 1.7;
         color: var(--dsw-alias-state-error-primary); }
       .stt-fatal pre { margin: 10px 0 0; white-space: pre-wrap;
@@ -2056,6 +2122,17 @@ window.__ModuleLoader__.load({
         if (typeof text !== 'string' || text === key) text = interpolate(zh[key] ?? key, params)
         return text
       }, [t])
+
+      /**
+       * One numbered step heading. The console used to be a pile of cards in no
+       * particular order; the numbers are the order the path is actually used,
+       * so "what do I do next" is answered by scrolling.
+       */
+      const stepLabel = (index, key) => h('div', { className: 'stt-step', key: `step-${index}` },
+        h('span', { className: 'stt-step-num' }, String(index)),
+        h('span', { className: 'stt-step-name' }, say(key)),
+        h('span', { className: 'stt-step-line', 'aria-hidden': 'true' }),
+      )
 
       // ── speech service ──
       const [speech, setSpeech] = useState(speechNamespace)
@@ -2945,6 +3022,38 @@ window.__ModuleLoader__.load({
         ?? devices[0]
       const activeDeviceLabel = activeDevice?.label || say('mic.default')
 
+      // The whole chain in one line: what the microphone is, what to press, and
+      // where the text lands. It re-renders with the bindings and the output
+      // target, so the console always answers "how do I use this now".
+      const flowKeys = [...(keysState.toggle.length > 0 ? keysState.toggle : keysState.stop), ...keysState.remote]
+      const flowStrip = h('section', { className: 'stt-card stt-flow', 'aria-labelledby': 'stt-hant-flow' },
+        h('div', { className: 'stt-flow-row' },
+          h('span', { className: 'stt-flow-node' },
+            h('span', { className: 'stt-flow-num' }, '1'),
+            h('span', { className: 'stt-flow-label' }, say('panel.flow.mic')),
+            h('code', { className: 'stt-code' }, activeDeviceLabel),
+          ),
+          h('span', { className: 'stt-flow-arrow', 'aria-hidden': 'true' }, '→'),
+          h('span', { className: 'stt-flow-node' },
+            h('span', { className: 'stt-flow-num' }, '2'),
+            h('span', { className: 'stt-flow-label' }, say('panel.flow.keys')),
+            flowKeys.length > 0
+              ? h('code', { className: 'stt-code' }, flowKeys.map((binding) => binding.label).join(' / '))
+              : h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('panel.flow.noKey')),
+          ),
+          h('span', { className: 'stt-flow-arrow', 'aria-hidden': 'true' }, '→'),
+          h('span', { className: 'stt-flow-node' },
+            h('span', { className: 'stt-flow-num' }, '3'),
+            h('span', { className: 'stt-flow-label' }, say('panel.flow.output')),
+            h('code', { className: 'stt-code' },
+              say(outputState.mode === 'focused' ? 'recordingKeys.outputFocused' : 'recordingKeys.outputDraft')),
+          ),
+        ),
+        h('p', { className: 'stt-note' }, flowKeys.length > 0
+          ? say('panel.flow.hint', { key: flowKeys[0].label })
+          : say('panel.flow.hintNoKey')),
+      )
+
       const recordingKeyRow = (which) => {
         const bindings = keysState[which]
         const listening = keysState.learning === which
@@ -3043,7 +3152,7 @@ window.__ModuleLoader__.load({
           ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.conflict'))
           : null,
         h('div', { className: 'stt-row' },
-          h('span', { className: 'stt-card-title' }, say('recordingKeys.recent')),
+          h('span', { className: 'stt-note' }, say('recordingKeys.remote')),
           keysState.toggle.length > 0 || keysState.stop.length > 0
             ? h('button', {
               type: 'button', className: 'stt-btn', style: { marginLeft: 'auto' },
@@ -3054,32 +3163,6 @@ window.__ModuleLoader__.load({
               },
             }, say('remote.clearAll'))
             : null,
-        ),
-        recordingKeyLog,
-        h('p', { className: 'stt-note' }, say('recordingKeys.remote')),
-        // Output target: the same keys can feed the DSH draft or any window.
-        h('div', { className: 'stt-row' },
-          h('span', { className: 'stt-note', style: { minWidth: 88 } }, say('recordingKeys.output')),
-          h('select', {
-            className: 'stt-select stt-grow',
-            value: outputState.mode,
-            onChange: (event) => { outputMode.set(event.target.value) },
-            'aria-label': say('recordingKeys.output'),
-          },
-            h('option', { value: 'draft' }, say('recordingKeys.outputDraft')),
-            h('option', { value: 'focused' }, say('recordingKeys.outputFocused')),
-          ),
-        ),
-        h('p', { className: 'stt-note' },
-          say(outputState.mode === 'focused' ? 'recordingKeys.outputFocusedHint' : 'recordingKeys.outputDraftHint')),
-        h('label', { className: 'stt-toggle' },
-          h('input', {
-            type: 'checkbox',
-            checked: keysState.copyMode,
-            disabled: outputState.mode === 'focused',
-            onChange: (event) => { recordingKeys.setCopyMode(event.target.checked) },
-          }),
-          say('recordingKeys.copy'),
         ),
       )
 
@@ -3139,6 +3222,60 @@ window.__ModuleLoader__.load({
             .catch((error) => { setInjectNotice(`${say('recordingKeys.injectFailed')}${errorText(error)}`) })
         }, 1000)
       }, [hantText, rawText, injectCountdown, say])
+
+      // Step 3: where the finished text goes, plus the one safe way to prove the
+      // native injection helper before trusting it with a real utterance.
+      const outputSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-output' },
+        h('div', { className: 'stt-card-head' },
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-output' }, say('output.title')),
+          h('span', { className: 'stt-card-hint' }, say('output.hint')),
+        ),
+        h('div', { className: 'stt-row' },
+          h('span', { className: 'stt-note', style: { minWidth: 88 } }, say('recordingKeys.output')),
+          h('select', {
+            className: 'stt-select stt-grow',
+            value: outputState.mode,
+            onChange: (event) => { outputMode.set(event.target.value) },
+            'aria-label': say('recordingKeys.output'),
+          },
+            h('option', { value: 'draft' }, say('recordingKeys.outputDraft')),
+            h('option', { value: 'focused' }, say('recordingKeys.outputFocused')),
+          ),
+        ),
+        h('p', { className: 'stt-note' },
+          say(outputState.mode === 'focused' ? 'recordingKeys.outputFocusedHint' : 'recordingKeys.outputDraftHint')),
+        h('label', { className: 'stt-toggle' },
+          h('input', {
+            type: 'checkbox',
+            checked: keysState.copyMode,
+            disabled: outputState.mode === 'focused',
+            onChange: (event) => { recordingKeys.setCopyMode(event.target.checked) },
+          }),
+          say('recordingKeys.copy'),
+        ),
+        h('div', { className: 'stt-row' },
+          h('button', {
+            type: 'button', className: 'stt-btn',
+            disabled: injectCountdown > 0 || !(hantText || rawText),
+            onClick: () => { startInjectTest() },
+          }, say('recordingKeys.injectTest')),
+          injectCountdown > 0
+            ? h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.injectCountdown', { seconds: injectCountdown }))
+            : null,
+          injectNotice ? h('span', { className: 'stt-note' }, injectNotice) : null,
+        ),
+        h('p', { className: 'stt-note' }, say('recordingKeys.injectHint')),
+      )
+
+      // Diagnostics stay folded: they answer "why did my key not fire", which is
+      // a question only worth asking after the path above is already set up.
+      const diagnosticsSection = h('details', { className: 'stt-details' },
+        h('summary', {}, say('panel.diagnostics')),
+        h('div', { className: 'stt-details-body' },
+          h('p', { className: 'stt-note' }, say('recordingKeys.remote')),
+          recordingKeyLog,
+        ),
+      )
 
       const recorderSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-recorder' },
         h('div', { className: 'stt-card-head' },
@@ -3227,20 +3364,6 @@ window.__ModuleLoader__.load({
               infer: Math.round(timing.timings.infer ?? 0),
             }))
           : null,
-        // Prove the native injection helper without trusting the recording
-        // keys yet: count down, switch windows, then the text is typed there.
-        h('div', { className: 'stt-row' },
-          h('button', {
-            type: 'button', className: 'stt-btn',
-            disabled: injectCountdown > 0 || !(hantText || rawText),
-            onClick: () => { startInjectTest() },
-          }, say('recordingKeys.injectTest')),
-          injectCountdown > 0
-            ? h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.injectCountdown', { seconds: injectCountdown }))
-            : null,
-          injectNotice ? h('span', { className: 'stt-note' }, injectNotice) : null,
-        ),
-        h('p', { className: 'stt-note' }, say('recordingKeys.injectHint')),
       )
 
       // ── remote binding card ──
@@ -3396,15 +3519,25 @@ window.__ModuleLoader__.load({
               : null,
             h('p', { className: 'stt-intro' }, say('panel.intro')),
             missingService,
+            flowStrip,
+            // ① Microphone, ② keys, ③ output: the path the user actually walks.
+            stepLabel(1, 'panel.step.mic'),
+            recorderSection,
+            stepLabel(2, 'panel.step.keys'),
+            recordingKeysSection,
+            stepLabel(3, 'panel.step.output'),
+            outputSection,
+            // Settings that are chosen once, then left alone.
+            stepLabel(4, 'panel.step.recognizer'),
             providersSection,
             conversionSection,
-            recordingKeysSection,
+            stepLabel(5, 'panel.step.remote'),
             // HID key capture is implemented by the macOS helper only; the
             // Windows helper leaves the remote's keys to the OS.
             remoteMic?.platform === 'darwin' ? keysSection : null,
             bindingSection,
             remoteMicSection,
-            recorderSection,
+            diagnosticsSection,
             h('div', { className: 'stt-row' },
               h('span', { className: 'stt-note' }, say('panel.footnote')),
               h('span', { className: 'stt-note', style: { marginLeft: 'auto', fontFamily: MONO } },

@@ -51,10 +51,15 @@ and it works in three situations without any remote at all:
    card, which writes the same DSH setting. The composer's own microphone button
    then returns Traditional Chinese. Recognition is still the shipped local
    SenseVoice; the plugin only adds the conversion step.
-3. **The test recorder.** The console's "Test recording" card records with the
-   system microphone and shows the raw and converted text side by side, so the
-   whole chain can be tried without touching a remote. It uses the same
-   microphone picker as the recording keys.
+3. **The test recorder.** The console's "Microphone and test recording" card
+   records with the system microphone and shows the raw and converted text side
+   by side, so the whole chain can be tried without touching a remote. It uses
+   the same microphone picker as the recording keys.
+
+The console reads top to bottom as one path: a summary strip at the top shows
+microphone → recording key → output, then five numbered steps (① microphone,
+② recording keys, ③ output, ④ recognizers and conversion, ⑤ optional remote),
+with the key log folded away under diagnostics.
 
 The composer's small control reports the current input device and the recording
 key instead of a remote status: with only a microphone it is a complete setup.
