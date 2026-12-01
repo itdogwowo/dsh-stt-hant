@@ -6,7 +6,8 @@ Traditional Chinese for DSH voice input, plus a sidebar console to test it and b
 SenseVoice: recognition is unchanged, only the finished transcript is converted
 from Simplified to Traditional. The sidebar entry opens a console that records a
 sample, shows the raw and converted text side by side, plays the recording back,
-and binds a Bluetooth remote's buttons to start and stop recording.
+and binds one set of recording keys that works from the keyboard or from a
+Bluetooth remote.
 
 - Host: recognition always runs on the shipped `sensevoice-local` model first;
   `sensevoice-hant` is a thin provider that applies the (panel-editable)
@@ -33,23 +34,27 @@ translation). Past incidents and the rules they produced live in
 The remote is optional. The plugin's core is the Traditional Chinese recognizer,
 and it works in three situations without any remote at all:
 
-1. **Built-in voice input.** Pick `SenseVoice（繁體）` in DSH's voice input
+1. **One recording-key set, keyboard or remote.** The console's "Recording keys"
+   card records one binding (and an optional stop key). A Bluetooth remote is
+   just another keyboard to the OS, so the same keys work from either device —
+   **no remote binding is required**. The card shows the current input device;
+   the keys record with that microphone, transcribe, convert to Traditional
+   Chinese and insert the result into the draft (or copy it, if asked). Push to
+   talk is available, and the binding is stored in the page's localStorage.
+2. **Built-in voice input.** Pick `SenseVoice（繁體）` in DSH's voice input
    settings (設定 → 語音輸入 → 識別服務), or use the console's "Recognizers"
    card, which writes the same DSH setting. The composer's own microphone button
    then returns Traditional Chinese. Recognition is still the shipped local
    SenseVoice; the plugin only adds the conversion step.
-2. **A keyboard shortcut.** The console's "Keyboard shortcut" card records a
-   shortcut (push-to-talk: hold to record, release to insert). It uses the system
-   microphone, needs the window focused, and falls back to the clipboard instead
-   of the draft when you ask it to. The shortcut is stored in the page's
-   localStorage, so it survives a reload.
 3. **The test recorder.** The console's "Test recording" card records with the
    system microphone and shows the raw and converted text side by side, so the
-   whole chain can be tried without touching a remote.
+   whole chain can be tried without touching a remote. It uses the same
+   microphone picker as the recording keys.
 
-The composer's small control stays out of the way in this case: once the host
-reports that no remote is bound, it stops reporting a remote it does not have and
-just opens the console.
+The composer's small control reports the current input device and the recording
+key instead of a remote status: with only a microphone it is a complete setup.
+The remote microphone (ATVV) and the remote-binding card are optional extras on
+top of this.
 
 ## Remote microphone
 
@@ -73,16 +78,21 @@ list. The plugin therefore ships a small native helper per platform:
   is killed outright the next launch finds the leftover, confirms its owner is
   gone, and takes it down before spawning a new one. A helper owned by a still
   running host is left alone, so two DSH instances never fight over the remote.
-- The remote is bound **manually**: pair it in the OS Bluetooth settings first,
-  then scan and bind it under "Remote binding" in the console (only the RC003
-  identity is listed; other models come later).
+- The remote is bound **manually** for its own microphone: pair it in the OS
+  Bluetooth settings first, then scan and bind it under "Remote binding" in the
+  console (only the RC003 identity is listed; other models come later). This
+  binding is not needed for the system-microphone recording keys.
 - The sidebar console gets a "Remote microphone (ATVV)" card: enable once, hold
   the remote voice key, speak, release — the new utterance is transcribed
   automatically with the selected recognizer.
-- A compact "Remote" control in the composer keeps that pipeline alive while you
-  are in a conversation, and inserts the finished transcript into the draft
-  (falling back to the clipboard if the draft changed), so the remote works
-  without opening the console.
+- A compact control in the composer shows the current input device and recording
+  key, keeps the remote-mic pipeline alive while you are in a conversation, and
+  inserts the finished transcript into the draft (falling back to the clipboard
+  if the draft changed), so the remote works without opening the console.
+- The recording keys do not care where the key event came from: a paired
+  remote's buttons reach the page as ordinary keyboard events, so the same
+  binding records from the keyboard or the remote, with the microphone selected
+  in the console.
 - The console is also a first-class, calm developer-tool page: hairline cards,
   a 4/8 spacing rhythm, one primary CTA per section, theme-token states and
   keyboard-visible focus.
@@ -157,7 +167,7 @@ node --check client.js
 | `index.js` | Host plugin: config normalization, provider registration |
 | `lib/hant.js` | Simplified → Traditional, code/URL/path protection, glossary |
 | `lib/provider.js` | The `sensevoice-hant` provider |
-| `client.js` | Sidebar console (providers, recording, results, remote binding) |
+| `client.js` | Sidebar console (providers, recording keys, results, remote binding) and the composer control |
 | `native/atvv-capture.swift` | macOS ATVV capture helper (CoreBluetooth) |
 | `native/atvv-capture.cs` | Windows ATVV capture helper (WinRT GATT) |
 | `lib/native-bridge.js` | Host-side helper lifecycle: compile per platform, spawn, JSON lines, WAV spool |

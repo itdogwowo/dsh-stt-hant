@@ -25,18 +25,31 @@ function loadRecord() {
   return record
 }
 
-/** React stand-in: the factory only destructures hooks, but PanelBoundary extends Component. */
-function createReact() {
+/**
+ * React stand-in: enough hooks to call the components once, without a DOM.
+ * @param {Array<{type: string, props: object, children: unknown[]}>} [records]
+ *   When given, every host element the components create is appended, so a test
+ *   can assert on rendered text and attributes.
+ */
+function createReact(records) {
   const noop = () => undefined
-  return {
-    createElement: () => null,
+  const React = {
+    Fragment: Symbol('Fragment'),
     Component: class Component { constructor(props) { this.props = props } },
+    createElement(type, props, ...children) {
+      // Render function components so a reference error in the panel body fails
+      // the smoke test; class components (the error boundary) are skipped.
+      if (typeof type === 'function' && !(type.prototype instanceof React.Component)) return type(props)
+      if (typeof type === 'string' && records) records.push({ type, props: props ?? {}, children })
+      return null
+    },
     useCallback: (fn) => fn,
     useEffect: noop,
     useRef: () => ({ current: undefined }),
     useState: (value) => [typeof value === 'function' ? value() : value, noop],
     useMemo: (fn) => fn(),
   }
+  return React
 }
 
 /** Fake Client context that records every registration instead of mounting it. */
@@ -137,6 +150,55 @@ test('activate registers the dictionaries, the speech namespace, and both slots'
   assert.equal(typeof composer.component, 'function')
 })
 
+test('the console and composer render with the shared recording-key runtime', () => {
+  const record = loadRecord()
+  const panelElements = []
+  const composerElements = []
+  const plugin = record.factory((name) => {
+    if (name === 'react') return createReact(panelElements)
+    throw new Error(`unexpected require: ${name}`)
+  })
+  const { ctx, state } = createContext({ marker: true })
+  plugin.apply(ctx)
+
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  const composer = state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  assert.ok(panel && composer)
+  assert.doesNotThrow(() => panel.component({ t: (key) => key }))
+  const zh = state.dictionaries['stt-hant'].zh
+
+  // The console carries the recording-key card, and the card names the input
+  // device the keys will record from — a microphone alone is a full setup.
+  assert.ok(
+    panelElements.some((element) => element.children.includes(zh['recordingKeys.title'])),
+    'the console renders the recording-key card',
+  )
+  assert.ok(
+    panelElements.some((element) => String(element.children.join('')).includes(zh['mic.default'])),
+    'the recording-key card shows the current input device',
+  )
+
+  // Re-run the composer with its own recorder: the control must report the
+  // device and the key in its tooltip instead of a remote binding state.
+  const composerPlugin = record.factory((name) => {
+    if (name === 'react') return createReact(composerElements)
+    throw new Error(`unexpected require: ${name}`)
+  })
+  const composerContext = createContext({ marker: true })
+  composerPlugin.apply(composerContext.ctx)
+  const composerEntry = composerContext.state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  assert.ok(composerEntry)
+  assert.doesNotThrow(() => composerEntry.component({
+    t: (key) => key,
+    inputActions: { captureInsertion: () => null, insertText: () => true },
+  }))
+
+  const button = composerElements.find((element) => element.type === 'button' && element.props.className === 'stt-btn')
+  assert.ok(button, 'the composer renders its control button')
+  assert.match(button.props.title, new RegExp(zh['mic.default'].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the tooltip names the input device')
+  assert.ok(String(button.props.title).includes('{') === false, 'no placeholder is left unreplaced')
+})
+
 test('every static dictionary lookup in the bundle has a zh entry', () => {
   const record = loadRecord()
   const plugin = record.factory((name) => {
@@ -186,6 +248,88 @@ test('disposers returned by the registration effects are callable', () => {
   for (const dispose of disposers.reverse()) {
     if (typeof dispose === 'function') assert.doesNotThrow(() => dispose())
   }
+})
+
+test('a bound recording key starts the microphone path even without a remote', async () => {
+  let record
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify(key) }
+  const speech = {
+    catalogCalls: 0,
+    async catalog() {
+      speech.catalogCalls += 1
+      return {
+        ok: true,
+        value: {
+          providers: [{ id: 'sensevoice-local', preparation: { phase: 'ready' } }],
+          selection: { providerId: 'sensevoice-local', language: 'auto' },
+          maxDurationSeconds: 30,
+          maxAudioBytes: 0,
+        },
+      }
+    },
+  }
+  const listeners = new Map()
+  const window = {
+    __ModuleLoader__: { load(value) { record = value } },
+    localStorage: {
+      getItem: (name) => (name in storage ? storage[name] : null),
+      setItem: (name, value) => { storage[name] = String(value) },
+      removeItem: (name) => { delete storage[name] },
+    },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    addEventListener: (type, listener) => {
+      if (!listeners.has(type)) listeners.set(type, new Set())
+      listeners.get(type).add(listener)
+    },
+    removeEventListener: (type, listener) => { listeners.get(type)?.delete(listener) },
+  }
+  const sandbox = {
+    window,
+    document: { visibilityState: 'visible', hidden: false, addEventListener: () => {}, removeEventListener: () => {} },
+    navigator: { mediaDevices: { enumerateDevices: async () => [] } },
+    performance: { now: () => Date.now() },
+    setTimeout: window.setTimeout,
+    clearTimeout: window.clearTimeout,
+    setInterval: window.setInterval,
+    clearInterval: window.clearInterval,
+    AbortController,
+    btoa: (value) => Buffer.from(value, 'binary').toString('base64'),
+    console,
+  }
+  vm.createContext(sandbox)
+  vm.runInContext(source, sandbox, { filename: 'client.js' })
+  assert.ok(record, 'the bundle calls window.__ModuleLoader__.load')
+
+  const plugin = record.factory((name) => {
+    if (name === 'react') return createReact()
+    throw new Error(`unexpected require: ${name}`)
+  })
+  const { ctx } = createContext(speech)
+  // `createContext` builds its own fake window-independent context; pass the
+  // speech namespace through its inject hook so publishSpeech sees it.
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+
+  const down = [...(listeners.get('keydown') ?? [])]
+  assert.equal(down.length, 1, 'installs one global keydown listener')
+  const event = {
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null,
+    preventDefault() {}, stopPropagation() {},
+  }
+  down[0](event)
+  // The listener starts micSession asynchronously; one microtask turn is enough
+  // to reach the fake catalog before Recording reports "unavailable".
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, 1, 'the key starts the shared microphone session')
 })
 
 test('every stt- class the components use is defined in the stylesheet', () => {

@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.12.0'
+    const PLUGIN_VERSION = '0.13.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     const KEY_NAMES = {
@@ -31,60 +31,316 @@ window.__ModuleLoader__.load({
     }
     const KEY_ACTIONS = ['', 'panel', 'last']
 
-    // ── user-recorded keyboard shortcut ──
-    const hotkeyRuntime = {
-      binding: (() => {
-        try { const raw = window.localStorage.getItem('dsh-stt-hant.hotkey'); return raw === null ? null : JSON.parse(raw) } catch { return null }
-      })(),
-      copyMode: (() => {
-        try { return window.localStorage.getItem('dsh-stt-hant.hotkey-copy') === '1' } catch { return false }
-      })(),
-      learning: false,
-      active: false,
-      phase: 'idle',
-      recorder: null,
-      warmStream: null,
-      listeners: new Set(),
-      notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
-      save(binding) {
-        this.binding = binding
+    /**
+     * localStorage keys. The binding keys keep their v0.1 names so an existing
+     * shortcut or remote binding survives the upgrade to the unified key set.
+     */
+    const STORAGE = {
+      microphone: 'dsh-stt-hant.microphone',
+      recordToggle: 'dsh-stt-hant.remote.start',
+      recordStop: 'dsh-stt-hant.remote.stop',
+      recordHold: 'dsh-stt-hant.remote.hold',
+      recordCopy: 'dsh-stt-hant.record.copy',
+      recordMigrated: 'dsh-stt-hant.record.migrated',
+      remoteMic: 'dsh-stt-hant.remoteMic',
+    }
+
+    /** The v0.1 single hold-to-talk key, migrated into the unified key set. */
+    const LEGACY_HOTKEY = 'dsh-stt-hant.hotkey'
+    const LEGACY_HOTKEY_COPY = 'dsh-stt-hant.hotkey-copy'
+    /** Same-tab notification so the composer control follows the console's picker. */
+    const MICROPHONE_EVENT = 'dsh-stt-hant:microphone'
+
+    const store = {
+      read(key, fallback) {
         try {
-          if (binding === null) window.localStorage.removeItem('dsh-stt-hant.hotkey')
-          else window.localStorage.setItem('dsh-stt-hant.hotkey', JSON.stringify(binding))
-        } catch { /* storage unavailable */ }
-        this.notify()
+          const value = window.localStorage.getItem(key)
+          return value === null ? fallback : value
+        } catch { return fallback }
+      },
+      write(key, value) {
+        try {
+          if (value === undefined || value === null || value === '') window.localStorage.removeItem(key)
+          else window.localStorage.setItem(key, value)
+        } catch { /* private mode: keep the in-memory value only */ }
       },
     }
 
-    function hotkeyMatches(event, binding) {
-      if (binding === null) return false
-      if (typeof binding.code === 'string' && binding.code !== '' ? event.code !== binding.code : event.key !== binding.key) return false
-      return Boolean(event.ctrlKey) === Boolean(binding.ctrl)
-        && Boolean(event.altKey) === Boolean(binding.alt)
-        && Boolean(event.shiftKey) === Boolean(binding.shift)
-        && Boolean(event.metaKey) === Boolean(binding.meta)
+    // ── recording keys: one set for the keyboard and the remote ──
+    // A Bluetooth remote's buttons reach the page as ordinary keyboard events,
+    // so the same bindings serve both devices. Nothing here waits for a remote
+    // to be bound: with only a microphone, these keys still record and insert.
+
+    /** Exact match, modifiers included. */
+    function matchesBinding(binding, event) {
+      return binding !== null
+        && binding.key === event.key
+        && (binding.code === '' || binding.code === event.code)
+        && binding.ctrl === (event.ctrlKey === true)
+        && binding.alt === (event.altKey === true)
+        && binding.shift === (event.shiftKey === true)
+        && binding.meta === (event.metaKey === true)
     }
 
-    function describeHotkey(binding) {
-      if (binding === null) return ''
-      const parts = []
-      if (binding.ctrl) parts.push('Ctrl')
-      if (binding.alt) parts.push('Alt')
-      if (binding.shift) parts.push('Shift')
-      if (binding.meta) parts.push('Cmd')
-      parts.push(binding.key && binding.key.length === 1 ? binding.key.toUpperCase() : (binding.key ?? binding.code ?? '?'))
-      return parts.join(' + ')
+    /**
+     * Shared recording controls. `micSession` owns the microphone and the
+     * transcript; this object owns the bindings and the keyboard/remote events.
+     */
+    const recordingKeys = {
+      toggle: normalizeBinding(store.read(STORAGE.recordToggle, '')),
+      stop: normalizeBinding(store.read(STORAGE.recordStop, '')),
+      hold: store.read(STORAGE.recordHold, '') === '1',
+      copyMode: store.read(STORAGE.recordCopy, store.read(LEGACY_HOTKEY_COPY, '') === '1' ? '1' : '') === '1',
+      learning: null, // 'toggle' | 'stop' | null
+      holdKey: null,
+      recent: [],
+      listeners: new Set(),
+      snapshot() {
+        return {
+          toggle: this.toggle,
+          stop: this.stop,
+          hold: this.hold,
+          copyMode: this.copyMode,
+          learning: this.learning,
+          recent: this.recent,
+          phase: micSession.phase,
+          error: micSession.error,
+        }
+      },
+      notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
+      subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
+      save(which, binding) {
+        this[which] = binding
+        store.write(which === 'toggle' ? STORAGE.recordToggle : STORAGE.recordStop, binding === null ? '' : JSON.stringify(binding))
+        this.notify()
+      },
+      setHold(value) {
+        this.hold = value === true
+        store.write(STORAGE.recordHold, this.hold ? '1' : '')
+        this.notify()
+      },
+      setCopyMode(value) {
+        this.copyMode = value === true
+        store.write(STORAGE.recordCopy, this.copyMode ? '1' : '')
+        this.notify()
+      },
+      learn(which) { this.learning = which; this.notify() },
+      cancelLearning() { this.learning = null; this.notify() },
+      match(event) {
+        if (matchesBinding(this.toggle, event)) return 'toggle'
+        if (matchesBinding(this.stop, event)) return 'stop'
+        return null
+      },
+      remember(event, matched) {
+        this.recent = [{
+          id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          at: new Date().toLocaleTimeString(),
+          key: `${modifierText(event)}${event.key === ' ' ? 'Space' : event.key}`,
+          code: event.code || '—',
+          matched,
+        }, ...this.recent].slice(0, 8)
+        this.notify()
+      },
+      capture(event) {
+        if (event.key === 'Escape') { this.cancelLearning(); return true }
+        if (MODIFIER_KEYS.includes(event.key)) return true
+        const which = this.learning
+        if (which === null) return false
+        const descriptor = describeBinding(event)
+        const other = which === 'toggle' ? 'stop' : 'toggle'
+        if (sameBinding(this[other], descriptor)) this.save(other, null)
+        this.save(which, descriptor)
+        this.learning = null
+        this.notify()
+        return true
+      },
+      handleDown(event) {
+        if (event.repeat) return false
+        if (this.learning !== null) return this.capture(event)
+        if (event.key === 'Escape' && micSession.phase !== 'idle') {
+          micSession.cancel()
+          return true
+        }
+        // The binding is explicit, so it also fires while the composer has
+        // focus: that is where the user is when starting a recording. Pick a
+        // dedicated key (F-key, modified key, remote button) rather than a
+        // printable character that typing needs.
+        const matched = this.match(event)
+        if (matched === null) return false
+        this.remember(event, true)
+        if (matched === 'toggle') {
+          if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
+            void micSession.stop()
+          } else if (micSession.phase === 'idle' || micSession.phase === 'feedback' || micSession.phase === 'error') {
+            if (this.hold) this.holdKey = { key: event.key, code: event.code }
+            void micSession.start()
+          }
+        } else if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
+          void micSession.stop()
+        }
+        return true
+      },
+      handleUp(event) {
+        if (this.learning !== null) return false
+        if (!this.hold || this.holdKey === null) return false
+        if (event.key !== this.holdKey.key || (this.holdKey.code !== '' && event.code !== this.holdKey.code)) return false
+        this.holdKey = null
+        if (micSession.phase === 'recording' || micSession.phase === 'requesting') void micSession.stop()
+        return true
+      },
     }
 
-    function captureHotkey(event) {
-      if (event.key === 'Escape') { hotkeyRuntime.learning = false; hotkeyRuntime.notify(); return true }
-      if (['Control', 'Alt', 'Shift', 'Meta'].includes(event.key)) return true
-      event.preventDefault()
-      hotkeyRuntime.save({ code: event.code, key: event.key, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey })
-      hotkeyRuntime.learning = false
-      void warmHotkeyStream()
-      hotkeyRuntime.notify()
-      return true
+    // Promote the v0.1 hold-to-talk shortcut into the first binding row once. The
+    // old key is left in place so a rollback to the previous bundle keeps working,
+    // and the migration flag keeps a later "clear" from resurrecting it.
+    if (store.read(STORAGE.recordMigrated, '') !== '1') {
+      if (recordingKeys.toggle !== null) {
+        // An old remote binding already fills the first row; do not later
+        // resurrect a cleared row from the legacy shortcut.
+        store.write(STORAGE.recordMigrated, '1')
+      } else {
+        const legacy = normalizeBinding(store.read(LEGACY_HOTKEY, ''))
+        if (legacy !== null) {
+          recordingKeys.toggle = legacy
+          store.write(STORAGE.recordToggle, JSON.stringify(legacy))
+          if (store.read(STORAGE.recordHold, '') === '') store.write(STORAGE.recordHold, '1')
+          recordingKeys.hold = true
+          store.write(STORAGE.recordMigrated, '1')
+        }
+      }
+    }
+
+    /**
+     * One microphone recording, shared by every trigger. It reads the device the
+     * console shows, transcribes with the selected provider, applies the
+     * Traditional conversion, then inserts into the draft (or copies when asked).
+     */
+    const micSession = {
+      phase: 'idle', // idle | requesting | recording | transcribing | feedback | error
+      error: '',
+      recorder: null,
+      selection: null,
+      maxDuration: 120,
+      maxBytes: 0,
+      token: 0,
+      timer: 0,
+      stopRequested: false,
+      listeners: new Set(),
+      snapshot() { return { phase: this.phase, error: this.error } },
+      notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
+      subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
+      setPhase(phase, error = '') { this.phase = phase; this.error = error; this.notify() },
+      async start() {
+        if (this.phase === 'requesting' || this.phase === 'recording' || this.phase === 'transcribing') return
+        if (speechNamespace === null) { this.setPhase('error', '語音服務尚未就緒'); return }
+        const token = ++this.token
+        window.clearTimeout(this.timer)
+        this.stopRequested = false
+        this.setPhase('requesting')
+        try {
+          const catalog = await unwrap(speechNamespace.catalog())
+          if (token !== this.token) return
+          const selection = catalog?.selection ?? {}
+          const provider = (catalog?.providers ?? []).find((entry) => entry.id === selection.providerId)
+          if (!provider) throw new Error('找不到識別服務')
+          if (!['ready', 'standby', 'waking'].includes(provider.preparation?.phase ?? 'ready')) {
+            throw new Error('識別模型尚未準備好')
+          }
+          this.maxDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120
+          this.maxBytes = Number.isFinite(catalog?.maxAudioBytes) ? catalog.maxAudioBytes : 0
+          this.selection = {
+            providerId: selection.providerId ?? 'sensevoice-local',
+            language: selection.language ?? 'auto',
+          }
+          const recorder = new Recording(() => {}, store.read(STORAGE.microphone, ''))
+          this.recorder = recorder
+          await recorder.start((failure) => {
+            if (token !== this.token || this.phase === 'transcribing') return
+            this.recorder = null
+            window.clearTimeout(this.timer)
+            this.setPhase('error', failureText(failure))
+          })
+          if (token !== this.token) { void recorder.dispose(); return }
+          if (this.stopRequested) {
+            // A push-to-talk tap can be released before getUserMedia resolves.
+            this.stopRequested = false
+            void recorder.dispose()
+            this.setPhase('idle')
+            return
+          }
+          this.setPhase('recording')
+          this.timer = window.setTimeout(() => { void this.stop() }, Math.max(1, this.maxDuration) * 1000)
+        } catch (error) {
+          this.recorder = null
+          this.setPhase('error', failureText(error))
+        }
+      },
+      async stop() {
+        if (this.phase === 'requesting') {
+          // The microphone request is still pending; start() consumes the flag.
+          this.stopRequested = true
+          return
+        }
+        if (this.phase !== 'recording') return
+        const token = this.token
+        window.clearTimeout(this.timer)
+        this.setPhase('transcribing')
+        try {
+          const recorder = this.recorder
+          this.recorder = null
+          if (recorder === null) throw new Error('錄音尚未開始')
+          const bytes = await recorder.stop(this.maxDuration)
+          if (token !== this.token) return
+          if (bytes.byteLength === 0) throw new Error('沒有錄到聲音')
+          if (this.maxBytes > 0 && bytes.byteLength > this.maxBytes) throw new Error('錄音超過服務限制')
+          if (speechNamespace === null) throw new Error('語音服務尚未就緒')
+          let providerId = this.selection?.providerId ?? 'sensevoice-local'
+          const language = this.selection?.language ?? 'auto'
+          if (providerId === 'sensevoice-hant') providerId = 'sensevoice-local'
+          const transcript = await unwrap(speechNamespace.transcribe(
+            { audioBase64: audioBase64(bytes), providerId, language },
+            new AbortController().signal,
+          ))
+          if (token !== this.token) return
+          const converted = cleanTranscript(await convertTranscriptText(transcript.text))
+          if (converted === '') throw new Error('沒有辨識到文字')
+          if (recordingKeys.copyMode) await navigator.clipboard.writeText(converted)
+          else insertQuickText(converted)
+          this.setPhase('feedback')
+          this.timer = window.setTimeout(() => {
+            if (token === this.token && this.phase === 'feedback') this.setPhase('idle')
+          }, 1_800)
+        } catch (error) {
+          if (token !== this.token) return
+          this.recorder = null
+          this.setPhase('error', failureText(error))
+          this.timer = window.setTimeout(() => {
+            if (token === this.token && this.phase === 'error') this.setPhase('idle')
+          }, 4_000)
+        }
+      },
+      cancel() {
+        this.token += 1
+        window.clearTimeout(this.timer)
+        const recorder = this.recorder
+        this.recorder = null
+        if (recorder !== null) void recorder.dispose()
+        this.setPhase('idle')
+      },
+    }
+
+    /** Readable text for one recording failure; never let a UI callback throw. */
+    function failureText(failure) {
+      const kind = failure?.kind
+      const known = {
+        permission: '麥克風權限未開啟',
+        unavailable: '這個瀏覽器不支援錄音',
+        empty: '沒有錄到聲音',
+        cancelled: '錄音已取消',
+        interrupted: '麥克風中斷',
+        deviceMissing: '找不到選定的麥克風',
+      }
+      return known[kind] ?? errorText(failure)
     }
 
     function setRemoteMicNotice(text) {
@@ -107,55 +363,36 @@ window.__ModuleLoader__.load({
       void navigator.clipboard.writeText(text).catch(() => {})
     }
 
-    async function warmHotkeyStream() {
-      if (hotkeyRuntime.warmStream || !navigator.mediaDevices?.getUserMedia) return
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false })
-        hotkeyRuntime.warmStream = stream
-        Recording.warmStream = stream
-      } catch { /* permission not granted yet */ }
+    /** A React hook for the composer: the audio input device the keys will use. */
+    function useMicrophoneLabel() {
+      const [label, setLabel] = useState('')
+      useEffect(() => {
+        let stopped = false
+        const refresh = async () => {
+          try {
+            const list = await navigator.mediaDevices.enumerateDevices()
+            const inputs = list.filter((device) => device.kind === 'audioinput')
+            const selected = store.read(STORAGE.microphone, '')
+            const chosen = (selected === '' ? null : inputs.find((device) => device.deviceId === selected))
+              ?? inputs.find((device) => device.deviceId === 'default')
+              ?? inputs[0]
+            if (!stopped) setLabel(chosen?.label ?? '')
+          } catch {
+            if (!stopped) setLabel('')
+          }
+        }
+        void refresh()
+        const media = navigator.mediaDevices
+        media?.addEventListener?.('devicechange', refresh)
+        window.addEventListener(MICROPHONE_EVENT, refresh)
+        return () => {
+          stopped = true
+          media?.removeEventListener?.('devicechange', refresh)
+          window.removeEventListener(MICROPHONE_EVENT, refresh)
+        }
+      }, [])
+      return label
     }
-
-    async function startHotkeyRecording() {
-      if (hotkeyRuntime.active || hotkeyRuntime.phase === 'transcribing' || speechNamespace === null) return
-      void warmHotkeyStream()
-      hotkeyRuntime.active = true
-      hotkeyRuntime.phase = 'recording'
-      hotkeyRuntime.notify()
-      const recorder = new Recording(() => {}, '')
-      hotkeyRuntime.recorder = recorder
-      try {
-        await recorder.start(() => {})
-      } catch {
-        hotkeyRuntime.active = false
-        hotkeyRuntime.phase = 'idle'
-        hotkeyRuntime.notify()
-      }
-    }
-
-    async function stopHotkeyRecording() {
-      if (!hotkeyRuntime.active) return
-      hotkeyRuntime.active = false
-      hotkeyRuntime.phase = 'transcribing'
-      hotkeyRuntime.notify()
-      try {
-        const recorder = hotkeyRuntime.recorder
-        hotkeyRuntime.recorder = null
-        const bytes = recorder === null ? null : await recorder.stop(60)
-        if (bytes === null || bytes.byteLength === 0 || speechNamespace === null) return
-        const catalog = await unwrap(speechNamespace.catalog())
-        let providerId = catalog?.selection?.providerId ?? 'sensevoice-local'
-        const language = catalog?.selection?.language ?? 'auto'
-        if (providerId === 'sensevoice-hant') providerId = 'sensevoice-local'
-        const transcript = await unwrap(speechNamespace.transcribe({ audioBase64: audioBase64(bytes), providerId, language }, new AbortController().signal))
-        const converted = cleanTranscript(await convertTranscriptText(transcript.text))
-        if (hotkeyRuntime.copyMode) await navigator.clipboard.writeText(converted)
-        else insertQuickText(converted)
-      } catch { /* quiet for hotkey recordings */ }
-      finally { hotkeyRuntime.phase = 'idle'; hotkeyRuntime.notify() }
-    }
-
-
 
     /**
      * Second step after recognition: ask the host to convert finished text to
@@ -191,14 +428,6 @@ window.__ModuleLoader__.load({
     }
     /** Locale namespace owned by this bundle. */
     const NS = 'stt-hant'
-    /** localStorage keys. The remote ones keep their v0.1 names so existing bindings survive. */
-    const STORAGE = {
-      microphone: 'dsh-stt-hant.microphone',
-      remoteToggle: 'dsh-stt-hant.remote.start',
-      remoteStop: 'dsh-stt-hant.remote.stop',
-      remoteHold: 'dsh-stt-hant.remote.hold',
-      remoteMic: 'dsh-stt-hant.remoteMic',
-    }
 
     // ───────────────────── speech Remote namespace ─────────────────────
     // `remote.speech` belongs to the voice-input bundle and is mounted in that
@@ -449,8 +678,6 @@ window.__ModuleLoader__.load({
       'panel.noProviders': '目前沒有可用的識別服務。',
       'panel.crash': '語音輸入面板發生錯誤',
       'panel.crashHint': '請重新載入頁面；若持續發生，請把下面這段訊息附在回報裡。',
-      'panel.crash': 'The Traditional Chinese panel crashed',
-      'panel.crashHint': 'Reload the page; if it keeps happening, include the message below in a report.',
       'panel.footnote': '辨識固定用本機 SenseVoice；繁體轉換是之後獨立的一步，可在「繁體轉換」卡即時改。',
 
       'section.providers': '識別服務',
@@ -469,7 +696,27 @@ window.__ModuleLoader__.load({
       'convert.variant.s2t': '僅字形（s2t）',
       'section.providersHint': '選一個作為預設；選取會寫入 DSH 的語音設定。',
       'section.recorder': '測試錄音',
-      'section.remote': '遙控器（藍牙 HID）',
+      'recordingKeys.title': '錄音按鍵（鍵盤／遙控器）',
+      'recordingKeys.hint': '一組按鍵同時給鍵盤和遙控器用：遙控器的按鍵對系統來說就是鍵盤按鍵。用目前的麥克風錄音，放開就辨識並插入草稿。',
+      'recordingKeys.device': '收音設備：{device}',
+      'recordingKeys.deviceHint': '要換麥克風，用下面的「測試錄音」卡；錄音按鍵會跟著換。',
+      'recordingKeys.ready': '錄音按鍵已設定',
+      'recordingKeys.idle': '尚未設定錄音按鍵',
+      'recordingKeys.toggle': '開始／停止',
+      'recordingKeys.stop': '停止（錄音中）',
+      'recordingKeys.hold': '按住說話（放開停止）',
+      'recordingKeys.holdHint': '關閉時是切換：按一下開始、再按一下停止。',
+      'recordingKeys.stopHint': '「停止（錄音中）」只會停止錄音，不會開始錄音。',
+      'recordingKeys.pressNow': '正在等按鍵：請按一下鍵盤或遙控器上想用的按鍵（按 Esc 取消）。',
+      'recordingKeys.listening': '請按鍵…',
+      'recordingKeys.conflict': '兩列綁了同一個鍵：「開始／停止」會優先。',
+      'recordingKeys.oneSet': '同一組按鍵用鍵盤或遙控器按都可以；不需要先綁定遙控器。建議綁 F 鍵、修飾鍵或遙控器專用鍵，避免和打字衝突。',
+      'recordingKeys.recent': '最近收到的按鍵',
+      'recordingKeys.remote': '遙控器只是另一把鍵盤：配對後它的按鍵會送到這個視窗。視窗要有焦點；媒體鍵可能被系統先截走。',
+      'recordingKeys.recording': '錄音中…',
+      'recordingKeys.transcribing': '辨識中…',
+      'recordingKeys.error': '錯誤：{message}',
+      'recordingKeys.copy': '辨識後複製到剪貼簿（不插入草稿）',
 
       'provider.local': '本機',
       'provider.cloud': '雲端',
@@ -546,50 +793,33 @@ window.__ModuleLoader__.load({
       'result.copied': '已複製',
       'result.copyFailed': '無法寫入剪貼簿。',
       'result.placeholder': '錄音後會顯示在這裡。',
-      'result.rawUnavailable': '（無法取得簡體原文）',
-      'result.comparing': '正在取得簡體原文…',
       'result.timing': '音訊 {audio}s · 推論 {inference}s · 往返 {round}s',
       'result.latency': '收音→出字 {total} ms（等待 {wait} · 推論 {infer}）',
       'remoteMic.transport.connecting': '事件流：連線中…',
       'remoteMic.transport.sse': '事件流：即時',
       'remoteMic.transport.poll': '事件流：輪詢備援',
 
-      'remote.headHint': '只用來控制這個測試台：面板開著才收鍵，也不會控制對話框的聽寫。',
-      'remote.ready': '遙控器待命（僅此面板）',
-      'remote.idle': '尚未綁定任何按鍵',
-      'remote.stopHint': '「停止（錄音中）」是第二顆鍵：只在錄音中停止，不會開始錄音。',
-      'remote.modifier': '修飾鍵不能單獨綁定，請按一般按鍵。',
-      'remote.scope': '這些按鍵只在這個面板開著時生效，而且在輸入框打字時不會觸發。',
-      'remote.toggle': '開始／停止',
-      'remote.stop': '停止（錄音中）',
       'remote.bind': '綁定',
       'remote.rebind': '重新綁定',
-      'remote.listening': '請按遙控器…',
-      'remote.pressNow': '正在等按鍵：請按一下遙控器上想綁定的那顆按鈕（按 Esc 取消）。',
       'remote.clear': '清除',
       'remote.clearAll': '全部清除',
       'remote.unbound': '未綁定',
-      'remote.keyLog': '最近收到的按鍵',
       'remote.keyLogEmpty': '還沒有收到任何按鍵。先按一下遙控器上的按鈕，這裡會列出它送出的鍵；沒有出現就代表那個鍵被系統先截走了。',
       'remote.triggered': '遙控器已觸發',
-      'remote.bound': '已綁定這個按鍵',
-      'remote.conflict': '兩列綁了同一個鍵：「開始／停止」會優先。',
-      'remote.media': '音量、播放這類多媒體鍵常被系統先截走，網頁收不到；遇到這種鍵請改綁其他按鈕。',
-      'remote.bridge': '要錄「遙控器自己的麥克風」，macOS 可先用 open-voice-bridge + BlackHole 把 ATVV 音訊接成系統輸入（見 docs/DETAIL.md），再在麥克風選 BlackHole；Windows 直接用上方的「遙控器麥克風」。',
-      'remote.hold': '按住說話（放開停止）',
-      'remote.holdHint': '關閉時是切換：按一下開始、再按一下停止。若遙控器只送按下不送放開，請保持關閉。',
 
-      'remoteVoice.short': '遙控器',
       'remoteVoice.idle': '遙控器麥克風：未啟用（點擊開啟面板）',
       'remoteVoice.ready': '遙控器麥克風：已連線',
       'remoteVoice.recording': '遙控器麥克風：收音中',
       'remoteVoice.error': '遙控器麥克風：錯誤',
       'remoteVoice.unavailable': '遙控器麥克風：不可用',
-      'remoteVoice.noRemote': '語音轉繁體：未綁定遙控器（點擊開啟面板）',
-      'remoteVoice.noRemoteShort': '語音轉繁體',
-      'remoteMic.noRemote': '沒有遙控器也可以用：① 在「識別服務」選 SenseVoice（繁體），內建語音輸入就輸出繁體；② 用下面的「鍵盤快捷鍵」按住說話；③ 用「測試錄音」卡直接測試整條流程。',
+      'remoteVoice.micRecording': '錄音中…',
+      'remoteVoice.inserted': '已插入草稿',
+      'remoteVoice.micError': '麥克風錯誤',
+      'remoteVoice.noKey': '未設定（到面板的「錄音按鍵」設定）',
+      'remoteVoice.tip': '收音設備：{device}｜錄音鍵：{key}｜遙控器：{remote}。點擊開啟面板。',
+      'remoteMic.noRemote': '沒有遙控器也可以用：① 在「錄音按鍵」設定一組鍵，用鍵盤或遙控器按都可以，會用目前的麥克風錄音並插入草稿；② 在「識別服務」選 SenseVoice（繁體），內建麥克風按鈕就輸出繁體；③ 用「測試錄音」卡測試整條流程。',
       'binding.title': '遙控器綁定',
-      'binding.hint': '先在系統藍牙設定配對遙控器（macOS：系統設定 → 藍牙；Windows：設定 → 藍牙與裝置），然後在這裡綁定；綁定後才會啟用遙控器麥克風與按鍵功能。',
+      'binding.hint': '先在系統藍牙設定配對遙控器（macOS：系統設定 → 藍牙；Windows：設定 → 藍牙與裝置），然後在這裡綁定；綁定只用來啟用遙控器自己的麥克風，「錄音按鍵」不需要綁定。',
       'binding.scan': '掃描已配對的遙控器',
       'binding.scanning': '掃描中…',
       'binding.bind': '綁定',
@@ -597,7 +827,7 @@ window.__ModuleLoader__.load({
       'binding.bound': '已綁定：{name}（{serial}）',
       'binding.empty': '找不到遙控器：請確認系統藍牙已連上「小米藍牙語音遙控器」，再按掃描。',
       'binding.pro2Only': '暫時只支援「小米藍牙語音遙控器 2 Pro」（RC003），其他型號稍後支援。',
-      'remoteMic.notBound': '尚未綁定遙控器：先在上面的「遙控器綁定」完成綁定。',
+      'remoteMic.notBound': '遙控器麥克風需要先綁定遙控器；只用一般麥克風的話不需要理它，用上面的「錄音按鍵」即可。',
       'remoteMic.title': '遙控器麥克風（ATVV）',
       'remoteMic.hint': '不裝任何 App：插件第一次使用時用系統內建工具鏈編譯一支小幫手（macOS 用 Swift，Windows 用 csc），直接從遙控器收音，按住語音鍵講、放開就出結果。',
       'remoteMic.enable': '啟用',
@@ -613,23 +843,8 @@ window.__ModuleLoader__.load({
       'remoteMic.unavailable': '這個宿主沒有遙控器麥克風路由（可能未重新載入 DSH）。',
       'remoteMic.how': '用法：系統藍牙先連好遙控器 → 啟用 → 按住遙控器語音鍵講話 → 放開。macOS 可能要求一次藍牙權限；Windows 需先在「設定 → 藍牙與裝置」配對。',
       'remoteMic.empty': '已連線，等待你按住語音鍵…',
-      'remoteMic.done': '遙控器收音完成（{seconds} 秒）',
       'remoteMic.model': '模型：{phase}',
-      'remoteVoice.recording': '錄音中',
-      'remoteVoice.state.ready': '已連線',
-      'remoteVoice.state.idle': '待機',
       'remoteVoice.state.busy': '連線中',
-      'remoteVoice.state.error': '錯誤',
-      'remoteVoice.tip': '遙控器麥克風：{state}。點擊開啟插件面板。',
-      'section.hotkey': '鍵盤快捷鍵',
-      'hotkey.hint': '錄製你自己的快捷鍵：按住錄音、放開即出字（用系統麥克風）。視窗要有焦點；跨 App 需另開輔助使用權限。',
-      'hotkey.learn': '錄製快捷鍵',
-      'hotkey.learning': '請按下你要的快捷鍵（Esc 取消）…',
-      'hotkey.clear': '清除',
-      'hotkey.recording': '錄音中…',
-      'hotkey.transcribing': '辨識中…',
-      'hotkey.copy': '複製到剪貼簿（不插入草稿）',
-      'hotkey.missing': '未設定快捷鍵',
       'section.keys': '遙控器按鍵接管',
       'keys.hint': '接管後遙控器按鍵唔會再傳去 macOS；按一下學習，再揀動作。需要「輸入監控」權限。',
       'keys.seized': '已接管按鍵',
@@ -674,8 +889,6 @@ window.__ModuleLoader__.load({
       'panel.retry': 'Retry',
       'panel.loadingProviders': 'Reading recognizers…',
       'panel.noProviders': 'No recognizer is available yet.',
-      'panel.crash': '語音輸入面板發生錯誤',
-      'panel.crashHint': '請重新載入頁面；若持續發生，請把下面這段訊息附在回報裡。',
       'panel.crash': 'The Traditional Chinese panel crashed',
       'panel.crashHint': 'Reload the page; if it keeps happening, include the message below in a report.',
       'panel.footnote': 'Recognition always uses the local SenseVoice model; the Traditional conversion is a separate step configured in the card above, with immediate effect.',
@@ -696,7 +909,27 @@ window.__ModuleLoader__.load({
       'convert.variant.s2t': 'Characters only (s2t)',
       'section.providersHint': 'Pick one as the default; the choice is written to the DSH speech settings.',
       'section.recorder': 'Test recording',
-      'section.remote': 'Remote (Bluetooth HID)',
+      'recordingKeys.title': 'Recording keys (keyboard / remote)',
+      'recordingKeys.hint': 'One key set serves both the keyboard and the remote: the remote’s buttons are ordinary keyboard events to the system. It records with the current microphone and inserts the transcript on release.',
+      'recordingKeys.device': 'Input device: {device}',
+      'recordingKeys.deviceHint': 'Change the microphone in the “Test recording” card below; the recording keys follow it.',
+      'recordingKeys.ready': 'Recording keys set',
+      'recordingKeys.idle': 'No recording key yet',
+      'recordingKeys.toggle': 'Start and stop',
+      'recordingKeys.stop': 'Stop while recording',
+      'recordingKeys.hold': 'Push to talk (release to stop)',
+      'recordingKeys.holdHint': 'Off means toggle: press once to start, again to stop.',
+      'recordingKeys.stopHint': '“Stop while recording” only stops a recording; it never starts one.',
+      'recordingKeys.pressNow': 'Waiting for a key: press the key you want on the keyboard or the remote (Esc cancels).',
+      'recordingKeys.listening': 'Press a key…',
+      'recordingKeys.conflict': 'Both rows are bound to the same key; “Start and stop” wins.',
+      'recordingKeys.oneSet': 'The same keys work from the keyboard or the remote; no remote binding is required. Prefer an F-key, a modified key or a remote-only button so it does not collide with typing.',
+      'recordingKeys.recent': 'Recent keys',
+      'recordingKeys.remote': 'The remote is just another keyboard: once paired, its buttons reach this window. The window must be focused; media keys may be consumed by the system first.',
+      'recordingKeys.recording': 'Recording…',
+      'recordingKeys.transcribing': 'Transcribing…',
+      'recordingKeys.error': 'Error: {message}',
+      'recordingKeys.copy': 'Copy the transcript instead of inserting it',
 
       'provider.local': 'On this machine',
       'provider.cloud': 'Cloud',
@@ -773,50 +1006,33 @@ window.__ModuleLoader__.load({
       'result.copied': 'Copied',
       'result.copyFailed': 'Could not write to the clipboard.',
       'result.placeholder': 'The result appears here after recording.',
-      'result.rawUnavailable': '(the Simplified source is unavailable)',
-      'result.comparing': 'Fetching the Simplified source…',
       'result.timing': 'Audio {audio}s · Inference {inference}s · Round trip {round}s',
       'result.latency': 'Key-up to text {total} ms (wait {wait} · inference {infer})',
       'remoteMic.transport.connecting': 'Event stream: connecting…',
       'remoteMic.transport.sse': 'Event stream: live',
       'remoteMic.transport.poll': 'Event stream: polling fallback',
 
-      'remote.headHint': 'Controls this console only: keys arrive while the panel is open, and it never drives dictation in the composer.',
-      'remote.ready': 'Remote ready (this panel only)',
-      'remote.idle': 'No button bound yet',
-      'remote.stopHint': '“Stop while recording” is a second key: it only stops a recording, never starts one.',
-      'remote.modifier': 'Modifier keys cannot be bound alone; press a normal key.',
-      'remote.scope': 'These keys work only while this panel is open, and never while you are typing in a text field.',
-      'remote.toggle': 'Start and stop',
-      'remote.stop': 'Stop while recording',
       'remote.bind': 'Bind',
       'remote.rebind': 'Rebind',
-      'remote.listening': 'Press the remote…',
-      'remote.pressNow': 'Waiting for a key: press the remote button you want to bind (press Esc to cancel).',
       'remote.clear': 'Clear',
       'remote.clearAll': 'Clear all',
       'remote.unbound': 'Not bound',
-      'remote.keyLog': 'Recent keys',
       'remote.keyLogEmpty': 'No key received yet. Press a remote button; the key it sends is listed here. If nothing appears, the system consumed that key first.',
       'remote.triggered': 'Remote triggered',
-      'remote.bound': 'Key bound',
-      'remote.conflict': 'Both rows are bound to the same key; “Start and stop” wins.',
-      'remote.media': 'Media keys such as volume and play are often consumed by the system before the page sees them; bind a different button instead.',
-      'remote.bridge': 'To record the remote’s own microphone on macOS, bridge ATVV into a system input first (open-voice-bridge + BlackHole; see docs/DETAIL.md), then pick BlackHole as the microphone. On Windows, use the “Remote microphone” card above.',
-      'remote.hold': 'Push to talk (release to stop)',
-      'remote.holdHint': 'Off means toggle: press once to start, again to stop. If the remote only sends key-down without key-up, keep it off.',
 
-      'remoteVoice.short': 'Remote',
       'remoteVoice.idle': 'Remote microphone: off (click to open the console)',
       'remoteVoice.ready': 'Remote microphone: connected',
       'remoteVoice.recording': 'Remote microphone: recording',
       'remoteVoice.error': 'Remote microphone: error',
       'remoteVoice.unavailable': 'Remote microphone: unavailable',
-      'remoteVoice.noRemote': 'Traditional Chinese voice: no remote bound (click to open the console)',
-      'remoteVoice.noRemoteShort': 'Traditional voice',
-      'remoteMic.noRemote': 'No remote? You can still use this plugin: (1) pick SenseVoice（繁體） under “Recognizers” and the built-in voice input returns Traditional Chinese; (2) hold the “Keyboard shortcut” below to talk; (3) use the “Test recording” card to try the whole chain.',
+      'remoteVoice.micRecording': 'Recording…',
+      'remoteVoice.inserted': 'Inserted',
+      'remoteVoice.micError': 'Microphone error',
+      'remoteVoice.noKey': 'Not set (configure it under “Recording keys” in the console)',
+      'remoteVoice.tip': 'Input device: {device} | Recording key: {key} | Remote: {remote}. Click to open the console.',
+      'remoteMic.noRemote': 'No remote? You can still use this plugin: (1) set a key under “Recording keys” and press it on the keyboard or the remote; it records with the current microphone and inserts the transcript; (2) pick SenseVoice（繁體） under “Recognizers” and the built-in voice input returns Traditional Chinese; (3) use the “Test recording” card to try the whole chain.',
       'binding.title': 'Remote binding',
-      'binding.hint': 'Pair the remote in the system Bluetooth settings first (macOS: System Settings → Bluetooth; Windows: Settings → Bluetooth & devices), then bind it here. The remote microphone and remote keys stay disabled until a device is bound.',
+      'binding.hint': 'Pair the remote in the system Bluetooth settings first (macOS: System Settings → Bluetooth; Windows: Settings → Bluetooth & devices), then bind it here. Binding only enables the remote’s own microphone; the “Recording keys” do not need a binding.',
       'binding.scan': 'Scan paired remotes',
       'binding.scanning': 'Scanning…',
       'binding.bind': 'Bind',
@@ -824,7 +1040,7 @@ window.__ModuleLoader__.load({
       'binding.bound': 'Bound: {name} ({serial})',
       'binding.empty': 'No remote found: connect “Xiaomi Bluetooth Voice Remote” in the system Bluetooth settings, then scan again.',
       'binding.pro2Only': 'Only the Xiaomi Bluetooth Voice Remote 2 Pro (RC003) is supported for now; other models come later.',
-      'remoteMic.notBound': 'No remote is bound yet: bind one under “Remote binding” above.',
+      'remoteMic.notBound': 'The remote microphone needs a bound remote; if you only use a normal microphone, ignore this and use “Recording keys” above.',
       'remoteMic.title': 'Remote microphone (ATVV)',
       'remoteMic.hint': 'No app to install: on first use the plugin compiles a small helper with the built-in toolchain (Swift on macOS, csc on Windows) and records from the remote itself. Hold the voice key, speak, release.',
       'remoteMic.enable': 'Enable',
@@ -840,23 +1056,8 @@ window.__ModuleLoader__.load({
       'remoteMic.unavailable': 'This host exposes no remote-microphone route (DSH may not have been reloaded).',
       'remoteMic.how': 'Connect the remote in the system Bluetooth settings first, then enable, then hold the remote voice key and speak. macOS may ask for Bluetooth permission once; Windows needs the device paired in Settings → Bluetooth & devices.',
       'remoteMic.empty': 'Connected; waiting for you to hold the voice key…',
-      'remoteMic.done': 'Remote microphone utterance captured ({seconds} s)',
       'remoteMic.model': 'Model: {phase}',
-      'remoteVoice.recording': 'Recording',
-      'remoteVoice.state.ready': 'connected',
-      'remoteVoice.state.idle': 'standby',
       'remoteVoice.state.busy': 'connecting',
-      'remoteVoice.state.error': 'error',
-      'remoteVoice.tip': 'Remote microphone: {state}. Click to open the panel.',
-      'section.hotkey': 'Keyboard shortcut',
-      'hotkey.hint': 'Record your own shortcut: hold to talk, release to insert (system microphone). The window must be focused; global use needs Accessibility.',
-      'hotkey.learn': 'Record shortcut',
-      'hotkey.learning': 'Press the shortcut you want (Esc to cancel)…',
-      'hotkey.clear': 'Clear',
-      'hotkey.recording': 'Recording…',
-      'hotkey.transcribing': 'Transcribing…',
-      'hotkey.copy': 'Copy to clipboard (do not insert)',
-      'hotkey.missing': 'No shortcut set',
       'section.keys': 'Remote key interception',
       'keys.hint': 'Once seized, the remote no longer reaches macOS. Press a key to learn it, then choose an action. Needs Input Monitoring permission.',
       'keys.seized': 'Keys seized',
@@ -893,23 +1094,7 @@ window.__ModuleLoader__.load({
       return String(text).replace(/\{(\w+)\}/g, (whole, name) => (params[name] === undefined ? whole : String(params[name])))
     }
 
-    // ───────────────────── storage (best effort) ─────────────────────
-    const store = {
-      read(key, fallback) {
-        try {
-          const value = window.localStorage.getItem(key)
-          return value === null ? fallback : value
-        } catch { return fallback }
-      },
-      write(key, value) {
-        try {
-          if (value === undefined || value === null || value === '') window.localStorage.removeItem(key)
-          else window.localStorage.setItem(key, value)
-        } catch { /* private mode: keep the in-memory value only */ }
-      },
-    }
-
-    // ───────────────────── remote key bindings ─────────────────────
+    // ───────────────────── recording keys ─────────────────────
     /** Compact modifier prefix for labels (macOS symbols, the platform this console targets). */
     function modifierText(event) {
       return `${event.ctrlKey ? '⌃' : ''}${event.altKey ? '⌥' : ''}${event.shiftKey ? '⇧' : ''}${event.metaKey ? '⌘' : ''}`
@@ -951,35 +1136,6 @@ window.__ModuleLoader__.load({
         ? parsed.label
         : `${prefix}${key === ' ' ? 'Space' : key} · ${code || '—'}`
       return { key, code, ...modifiers, label }
-    }
-
-    function loadBindings() {
-      return {
-        toggle: normalizeBinding(store.read(STORAGE.remoteToggle, '')),
-        stop: normalizeBinding(store.read(STORAGE.remoteStop, '')),
-      }
-    }
-
-    function persistBinding(which, binding) {
-      store.write(which === 'toggle' ? STORAGE.remoteToggle : STORAGE.remoteStop, binding === null ? '' : JSON.stringify(binding))
-    }
-
-    /**
-     * Match a binding exactly, modifiers included: a bridge app can inject a hold
-     * shortcut such as ⌃⌥Space, while a plain key binding must not fire when the
-     * user happens to hold ⌘ for an unrelated shortcut.
-     */
-    function bindingForEvent(bindings, event) {
-      const matches = (binding) => binding !== null
-        && binding.key === event.key
-        && (binding.code === '' || binding.code === event.code)
-        && binding.ctrl === (event.ctrlKey === true)
-        && binding.alt === (event.altKey === true)
-        && binding.shift === (event.shiftKey === true)
-        && binding.meta === (event.metaKey === true)
-      if (matches(bindings.toggle)) return 'toggle'
-      if (matches(bindings.stop)) return 'stop'
-      return null
     }
 
     /** Keys that only make sense together with another key. */
@@ -1573,10 +1729,10 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Compact composer control. It shows the remote microphone state, opens the
-     * console on click, and — crucially — registers the composer's inputActions
-     * so finished remote utterances are inserted into the draft even when the
-     * sidebar console is not open.
+     * Compact composer control. It shows the current input device and the
+     * recording key (a microphone alone is a complete setup), opens the console
+     * on click, and registers the composer's inputActions so finished utterances
+     * are inserted into the draft even when the sidebar console is not open.
      */
     function RemoteVoiceControl({ t, inputActions }) {
       const say = useCallback((key, params) => {
@@ -1600,44 +1756,69 @@ window.__ModuleLoader__.load({
         remoteMicRuntime.insertion = inputActions ?? null
         return () => { if (remoteMicRuntime.insertion === inputActions) remoteMicRuntime.insertion = null }
       }, [inputActions])
+      const [mic, setMic] = useState(() => micSession.snapshot())
+      useEffect(() => {
+        const sync = () => setMic(micSession.snapshot())
+        const unsubscribe = micSession.subscribe(sync)
+        sync()
+        return unsubscribe
+      }, [])
+      const [keys, setKeys] = useState(() => recordingKeys.snapshot())
+      useEffect(() => {
+        const sync = () => setKeys(recordingKeys.snapshot())
+        const unsubscribe = recordingKeys.subscribe(sync)
+        sync()
+        return unsubscribe
+      }, [])
 
       const status = snapshot.status
       const phase = status?.phase ?? 'idle'
-      // A user without a remote still benefits from this plugin: the built-in
-      // voice input's Traditional provider, the keyboard shortcut and the test
-      // recorder. Once the host says no remote is bound, the control stops
-      // reporting a remote it does not have and simply opens the console.
-      const noRemote = status !== null && !status.binding
-      const tone = noRemote
-        ? 'muted'
-        : snapshot.unavailable || phase === 'error'
-          ? 'error'
+      const micPhase = mic.phase
+      // The control reports the device the recording keys use, not whether a
+      // remote happens to be bound: a microphone alone is a complete setup.
+      const device = useMicrophoneLabel() || say('mic.default')
+      const key = keys.toggle ?? keys.stop
+      const keyText = key ? key.label : say('remoteVoice.noKey')
+      const remoteText = snapshot.unavailable
+        ? say('remoteVoice.unavailable')
+        : status === null
+          ? say('remoteVoice.idle')
           : phase === 'ready'
-            ? 'success'
-            : phase === 'recording'
-              ? 'accent'
-              : phase === 'provisioning' || phase === 'starting' || phase === 'reconnecting'
-                ? 'warn'
-                : 'muted'
-      const stateKey = snapshot.unavailable || phase === 'error' ? 'error'
-        : phase === 'ready' ? 'ready'
-          : phase === 'recording' ? 'recording'
-            : phase === 'provisioning' || phase === 'starting' || phase === 'reconnecting' ? 'busy'
-              : 'idle'
-      const stateText = say(`remoteVoice.state.${stateKey === 'recording' ? 'busy' : stateKey}`)
-      const label = noRemote
-        ? say('remoteVoice.noRemote')
-        : snapshot.unavailable
-          ? say('remoteVoice.unavailable')
-          : status === null
-            ? say('remoteVoice.idle')
+            ? say('remoteVoice.ready')
             : phase === 'recording'
               ? say('remoteVoice.recording')
-              : phase === 'ready'
-                ? say('remoteVoice.ready')
-                : phase === 'error'
-                  ? say('remoteVoice.error')
+              : phase === 'error'
+                ? say('remoteVoice.error')
+                : phase === 'provisioning' || phase === 'starting' || phase === 'reconnecting'
+                  ? say('remoteVoice.state.busy')
                   : say('remoteVoice.idle')
+      // The dot reports the microphone path, not the optional remote: a remote
+      // that is reconnecting must not make a perfectly usable microphone look
+      // broken. Remote state stays in the tooltip and in the console card.
+      const tone = micPhase === 'recording'
+        ? 'accent'
+        : micPhase === 'requesting' || micPhase === 'transcribing'
+          ? 'warn'
+          : micPhase === 'error'
+            ? 'error'
+            : micPhase === 'feedback'
+              ? 'success'
+              : phase === 'ready' || phase === 'recording'
+                ? 'success'
+                : 'muted'
+      const text = remoteMicRuntime.notice
+        ?? (micPhase === 'recording'
+          ? say('remoteVoice.micRecording')
+          : micPhase === 'requesting'
+            ? say('record.requesting')
+            : micPhase === 'transcribing'
+              ? say('record.transcribing')
+              : micPhase === 'feedback'
+                ? say('remoteVoice.inserted')
+                : micPhase === 'error'
+                  ? say('remoteVoice.micError')
+                  : device)
+      const label = say('remoteVoice.tip', { device, key: keyText, remote: remoteText })
       // The composer lives outside the console panel, so it carries its own copy
       // of the stylesheet; two copies are inert and keep both surfaces styled.
       return h(React.Fragment, null,
@@ -1650,11 +1831,9 @@ window.__ModuleLoader__.load({
           'aria-label': label,
           style: { display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 8px' },
           onClick: () => { openSpeechPanel() },
-        }, h(Dot, { tone }), h('span', { style: { fontSize: 11 } },
-          remoteMicRuntime.notice
-            ?? (noRemote
-              ? say('remoteVoice.noRemoteShort')
-              : phase === 'recording' ? say('remoteVoice.recording') : `${say('remoteVoice.short')}：${stateText}`))),
+        }, h(Dot, { tone }), h('span', {
+          style: { fontSize: 11, maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+        }, text)),
       )
     }
 
@@ -1737,6 +1916,7 @@ window.__ModuleLoader__.load({
           const list = await navigator.mediaDevices.enumerateDevices()
           setDevices(list.filter((device) => device.kind === 'audioinput'))
           setMicNote('')
+          try { window.dispatchEvent(new CustomEvent(MICROPHONE_EVENT)) } catch { /* ignore */ }
         } catch {
           setMicNote(say('mic.unavailable'))
         }
@@ -1744,16 +1924,34 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { void refreshDevices() }, [refreshDevices])
 
+      // Keep the "input device" line honest when a headset is plugged in or
+      // removed while the console is open.
+      useEffect(() => {
+        const media = navigator.mediaDevices
+        if (!media?.addEventListener) return undefined
+        const refresh = () => { void refreshDevices() }
+        media.addEventListener('devicechange', refresh)
+        return () => media.removeEventListener('devicechange', refresh)
+      }, [refreshDevices])
+
       const requestPermission = useCallback(async () => {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
           stream.getTracks().forEach((track) => { track.stop() })
           await refreshDevices()
+          try { window.dispatchEvent(new CustomEvent(MICROPHONE_EVENT)) } catch { /* ignore */ }
         } catch (error) {
           const name = error instanceof DOMException ? error.name : ''
           setMicNote(name === 'NotAllowedError' ? say('mic.permissionDenied') : say('mic.unavailable'))
         }
       }, [refreshDevices, say])
+
+      /** Remember the picker's choice and tell the composer control about it. */
+      const selectMicrophone = useCallback((next) => {
+        setDeviceId(next)
+        store.write(STORAGE.microphone, next)
+        try { window.dispatchEvent(new CustomEvent(MICROPHONE_EVENT)) } catch { /* ignore */ }
+      }, [])
 
       // ── recording + transcription ──
       const [phase, setPhase] = useState('idle') // idle | requesting | recording | transcribing | done | error
@@ -1815,10 +2013,6 @@ window.__ModuleLoader__.load({
       const autoStop = useRef(0)
       const noticeTimer = useRef(0)
       const audioUrlRef = useRef('')
-      const remoteHoldActive = useRef(false)
-      const remoteHoldKey = useRef(null)
-      const phaseRef = useRef(phase)
-      phaseRef.current = phase
 
       const notice = useCallback((text, tone = 'info') => {
         window.clearTimeout(noticeTimer.current)
@@ -1953,8 +2147,6 @@ window.__ModuleLoader__.load({
 
       const cancel = useCallback(() => {
         generation.current += 1
-        remoteHoldActive.current = false
-        remoteHoldKey.current = null
         window.clearInterval(ticker.current)
         window.clearTimeout(autoStop.current)
         const run = active.current
@@ -1968,17 +2160,8 @@ window.__ModuleLoader__.load({
         notice(say('error.cancelled'))
       }, [notice, say])
 
-      // Latest callbacks for the document-level remote listener, which must not
-      // re-register on every render.
-      const actionsRef = useRef({ start, finish })
-      actionsRef.current = { start, finish }
-      const cancelRef = useRef(cancel)
-      cancelRef.current = cancel
-
       useEffect(() => () => {
         generation.current += 1
-        remoteHoldActive.current = false
-        remoteHoldKey.current = null
         window.clearInterval(ticker.current)
         window.clearTimeout(autoStop.current)
         window.clearTimeout(noticeTimer.current)
@@ -1990,6 +2173,19 @@ window.__ModuleLoader__.load({
         }
         if (audioUrlRef.current) window.URL.revokeObjectURL(audioUrlRef.current)
       }, [])
+
+      // The test recorder keeps its own Escape-to-cancel; the global recording
+      // key listener only owns the shared microphone session.
+      useEffect(() => {
+        if (phase !== 'recording' && phase !== 'requesting' && phase !== 'transcribing') return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          event.preventDefault()
+          cancel()
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [cancel, phase])
 
       // ── provider + language actions ──
       const selectProvider = useCallback(async (providerId) => {
@@ -2035,168 +2231,56 @@ window.__ModuleLoader__.load({
         }
       }, [notice, refresh, speech])
 
-      // ── remote bindings ──
-      const [bindings, setBindings] = useState(loadBindings)
-      const [holdMode, setHoldMode] = useState(() => store.read(STORAGE.remoteHold, '0') === '1')
-      const [bindingFor, setBindingFor] = useState(null) // 'toggle' | 'stop' | null
-      const [recentKeys, setRecentKeys] = useState([])
-      const bindingsRef = useRef(bindings)
-      bindingsRef.current = bindings
-      const bindingForRef = useRef(bindingFor)
-      bindingForRef.current = bindingFor
-      const escapeUsedForBinding = useRef(false)
-      const holdModeRef = useRef(holdMode)
-      holdModeRef.current = holdMode
-      const canRecordRef = useRef(false)
-      canRecordRef.current = Boolean(speech && selectedReady)
-
-      const pushKey = useCallback((event, matched) => {
-        setRecentKeys((rows) => [{
-          id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-          at: new Date().toLocaleTimeString(),
-          key: `${modifierText(event)}${event.key === ' ' ? 'Space' : event.key}`,
-          code: event.code || '—',
-          matched,
-        }, ...rows].slice(0, 8))
+      // ── shared recording keys (keyboard or remote) ──
+      const [keysState, setKeysState] = useState(() => recordingKeys.snapshot())
+      useEffect(() => {
+        const sync = () => setKeysState(recordingKeys.snapshot())
+        const unsubscribe = recordingKeys.subscribe(sync)
+        sync()
+        return unsubscribe
       }, [])
-
-      const bind = useCallback((which, binding) => {
-        const next = { ...bindingsRef.current, [which]: binding }
-        setBindings(next)
-        persistBinding(which, binding)
+      const [micState, setMicState] = useState(() => micSession.snapshot())
+      useEffect(() => {
+        const sync = () => setMicState(micSession.snapshot())
+        const unsubscribe = micSession.subscribe(sync)
+        sync()
+        return unsubscribe
       }, [])
-
-      const clearBinding = useCallback((which) => { bind(which, null) }, [bind])
-
-      const clearAllBindings = useCallback(() => {
-        setBindings({ toggle: null, stop: null })
-        persistBinding('toggle', null)
-        persistBinding('stop', null)
-        setBindingFor(null)
+      // Leaving the console while "press a key" is armed must not keep the next
+      // keystroke captive for a card that is no longer visible.
+      useEffect(() => () => {
+        if (recordingKeys.learning !== null) recordingKeys.cancelLearning()
       }, [])
-
       const remoteCardRef = useRef(null)
+
+      // The global listener owns the trigger. While the console is open this
+      // only records the keys the page actually receives, which is how a media
+      // key consumed by the OS shows up as "nothing arrived" instead of a guess.
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          if (event.repeat || recordingKeys.learning !== null) return
+          if (isTypingTarget(event.target)) return
+          if (recordingKeys.match(event) === null) recordingKeys.remember(event, false)
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [])
 
       // Binding must not latch forever: expire it, and let a click elsewhere drop it.
       useEffect(() => {
-        if (!bindingFor) return undefined
-        const timer = window.setTimeout(() => { setBindingFor(null) }, 8000)
+        if (keysState.learning === null) return undefined
+        const timer = window.setTimeout(() => { recordingKeys.cancelLearning() }, 8000)
         const onPointerDown = (event) => {
           const card = remoteCardRef.current
           if (card && event.target instanceof Node && card.contains(event.target)) return
-          setBindingFor(null)
+          recordingKeys.cancelLearning()
         }
         document.addEventListener('pointerdown', onPointerDown, true)
         return () => {
           window.clearTimeout(timer)
           document.removeEventListener('pointerdown', onPointerDown, true)
         }
-      }, [bindingFor])
-
-      // One document-level listener: the remote reports keys to the focused
-      // window, and this console owns the panel while it is mounted.
-      useEffect(() => {
-        const onKeyDown = (event) => {
-          const binding = bindingForRef.current
-          if (event.repeat) return
-
-          if (binding) {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              escapeUsedForBinding.current = true
-              setBindingFor(null)
-              return
-            }
-            if (MODIFIER_KEYS.includes(event.key)) {
-              event.preventDefault()
-              event.stopPropagation()
-              notice(say('remote.modifier'), 'warn')
-              return
-            }
-            event.preventDefault()
-            event.stopPropagation()
-            const descriptor = describeBinding(event)
-            const next = { ...bindingsRef.current, [binding]: descriptor }
-            const other = binding === 'toggle' ? 'stop' : 'toggle'
-            if (sameBinding(next[other], descriptor)) {
-              next[other] = null
-              persistBinding(other, null)
-            }
-            setBindings(next)
-            persistBinding(binding, descriptor)
-            setBindingFor(null)
-            pushKey(event, true)
-            notice(say('remote.bound'), 'success')
-            return
-          }
-
-          if (isTypingTarget(event.target)) return
-
-          const matched = bindingForEvent(bindingsRef.current, event)
-          pushKey(event, matched !== null)
-          if (matched === null) return
-
-          event.preventDefault()
-          event.stopPropagation()
-          const current = phaseRef.current
-          if (matched === 'toggle') {
-            if (current === 'recording') {
-              void actionsRef.current.finish()
-              notice(say('remote.triggered'), 'success')
-              return
-            }
-            if (current !== 'idle' && current !== 'done' && current !== 'error') return
-            if (!canRecordRef.current) {
-              // Let start() explain why (no service, no recognizer, model not ready).
-              void actionsRef.current.start()
-              return
-            }
-            if (holdModeRef.current) {
-              remoteHoldActive.current = true
-              remoteHoldKey.current = { key: event.key, code: event.code }
-            }
-            void actionsRef.current.start()
-            notice(say('remote.triggered'), 'success')
-            return
-          }
-          if (current === 'recording') {
-            void actionsRef.current.finish()
-            notice(say('remote.triggered'), 'success')
-          }
-        }
-
-        const onKeyUp = (event) => {
-          // Leaving binding mode with Escape must not also cancel a recording on
-          // the matching keyup.
-          if (escapeUsedForBinding.current) {
-            escapeUsedForBinding.current = false
-            return
-          }
-          if (bindingForRef.current) return
-          const held = remoteHoldKey.current
-          if (remoteHoldActive.current && held !== null && held.key === event.key && (held.code === '' || held.code === event.code)) {
-            remoteHoldActive.current = false
-            remoteHoldKey.current = null
-            const run = active.current
-            if (run?.phase === 'recording') void actionsRef.current.finish()
-            else if (run?.phase === 'requesting') cancelRef.current()
-            return
-          }
-          if (event.key !== 'Escape') return
-          if (phaseRef.current === 'recording' || phaseRef.current === 'requesting' || phaseRef.current === 'transcribing') {
-            event.preventDefault()
-            cancelRef.current()
-          }
-        }
-
-        document.addEventListener('keydown', onKeyDown, true)
-        document.addEventListener('keyup', onKeyUp, true)
-        return () => {
-          document.removeEventListener('keydown', onKeyDown, true)
-          document.removeEventListener('keyup', onKeyUp, true)
-        }
-      }, [notice, pushKey, say])
+      }, [keysState.learning])
 
       const copy = useCallback(async (which, text) => {
         if (!text) return
@@ -2349,21 +2433,6 @@ window.__ModuleLoader__.load({
           }
         }
       }, [remoteMic])
-
-      const [hotkeyState, setHotkeyState] = useState({
-        binding: hotkeyRuntime.binding,
-        learning: hotkeyRuntime.learning,
-        phase: hotkeyRuntime.phase,
-      })
-      useEffect(() => {
-        const sync = () => setHotkeyState({
-          binding: hotkeyRuntime.binding,
-          learning: hotkeyRuntime.learning,
-          phase: hotkeyRuntime.phase,
-        })
-        hotkeyRuntime.listeners.add(sync)
-        return () => { hotkeyRuntime.listeners.delete(sync) }
-      }, [])
 
       const warmModel = useCallback(async () => {
         try {
@@ -2644,45 +2713,113 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      const hotkeySection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-hotkey' },
+      // One binding set for both input devices: a Bluetooth remote is a keyboard
+      // to the OS, so the same keys work with or without a remote bound.
+      const activeDevice = devices.find((device) => device.deviceId === deviceId)
+        ?? devices.find((device) => device.deviceId === 'default')
+        ?? devices[0]
+      const activeDeviceLabel = activeDevice?.label || say('mic.default')
+
+      const recordingKeyRow = (which) => {
+        const binding = keysState[which]
+        const listening = keysState.learning === which
+        return h('div', { key: which, className: 'stt-binding' },
+          h('span', { className: 'stt-binding-label' }, say(which === 'toggle' ? 'recordingKeys.toggle' : 'recordingKeys.stop')),
+          h('code', { className: 'stt-code' }, binding ? binding.label : say('remote.unbound')),
+          h('div', { className: 'stt-binding-actions' },
+            h('button', {
+              type: 'button', className: 'stt-btn', 'data-active': listening ? 'true' : 'false',
+              onClick: () => { if (listening) recordingKeys.cancelLearning(); else recordingKeys.learn(which) },
+            }, listening ? say('recordingKeys.listening') : binding ? say('remote.rebind') : say('remote.bind')),
+            binding
+              ? h('button', {
+                type: 'button', className: 'stt-btn',
+                onClick: () => { recordingKeys.save(which, null) },
+              }, say('remote.clear'))
+              : null,
+          ),
+        )
+      }
+
+      const recordingKeyLog = keysState.recent.length === 0
+        ? h('p', { className: 'stt-note' }, say('remote.keyLogEmpty'))
+        : h('div', { className: 'stt-log' },
+          ...keysState.recent.map((row) => h('div', {
+            key: row.id, className: 'stt-log-row', 'data-match': row.matched ? 'true' : 'false',
+          },
+            h('span', { className: 'stt-time' }, row.at),
+            h('code', { className: 'stt-code' }, row.key),
+            h('span', {}, row.code),
+            row.matched ? h('span', {}, say('remote.triggered')) : null,
+          )),
+        )
+
+      const recordingKeysSection = h('section', {
+        className: 'stt-card', ref: remoteCardRef, 'aria-labelledby': 'stt-hant-recording-keys',
+      },
         h('div', { className: 'stt-card-head' },
-          h('h2', { className: 'stt-card-title', id: 'stt-hant-hotkey' }, say('section.hotkey')),
-          h('span', { className: 'stt-card-hint' }, say('hotkey.hint')),
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-recording-keys' }, say('recordingKeys.title')),
+          h('span', { className: 'stt-card-hint' }, say('recordingKeys.hint')),
         ),
         h('div', { className: 'stt-row' },
-          h('span', { className: 'stt-note' },
-            hotkeyState.learning
-              ? say('hotkey.learning')
-              : hotkeyState.binding === null
-                ? say('hotkey.missing')
-                : h('span', { className: 'stt-code' }, describeHotkey(hotkeyState.binding))),
+          h(StatusPill, { tone: keysState.toggle || keysState.stop ? 'success' : 'muted' },
+            keysState.toggle || keysState.stop ? say('recordingKeys.ready') : say('recordingKeys.idle')),
+          h('span', { className: 'stt-note' }, say('recordingKeys.device', { device: activeDeviceLabel })),
+          h('button', {
+            type: 'button', className: 'stt-btn', 'data-small': 'true',
+            onClick: () => { void refreshDevices() },
+          }, say('mic.refresh')),
+          micState.phase === 'recording' ? h(StatusPill, { tone: 'accent' }, say('recordingKeys.recording')) : null,
+          micState.phase === 'transcribing' ? h(StatusPill, { tone: 'warn' }, say('recordingKeys.transcribing')) : null,
+          micState.phase === 'feedback' ? h(StatusPill, { tone: 'success' }, say('remoteVoice.inserted')) : null,
+          micState.phase === 'error'
+            ? h(StatusPill, { tone: 'error' }, say('recordingKeys.error', { message: micState.error }))
+            : null,
+        ),
+        h('p', { className: 'stt-note' }, say('recordingKeys.deviceHint')),
+        h('p', { className: 'stt-note' }, say('recordingKeys.oneSet')),
+        recordingKeyRow('toggle'),
+        h('div', { className: 'stt-subrow' },
           h('label', { className: 'stt-toggle' },
             h('input', {
               type: 'checkbox',
-              checked: hotkeyRuntime.copyMode,
-              onChange: (event) => {
-                hotkeyRuntime.copyMode = event.target.checked
-                try {
-                  window.localStorage.setItem('dsh-stt-hant.hotkey-copy', event.target.checked ? '1' : '0')
-                } catch { /* storage may be unavailable */ }
-                hotkeyRuntime.notify()
-              },
+              checked: keysState.hold,
+              onChange: (event) => { recordingKeys.setHold(event.target.checked) },
             }),
-            say('hotkey.copy'),
+            say('recordingKeys.hold'),
           ),
-          hotkeyState.phase === 'recording' ? h(StatusPill, { tone: 'error' }, say('hotkey.recording')) : null,
-          hotkeyState.phase === 'transcribing' ? h(StatusPill, { tone: 'warn' }, say('hotkey.transcribing')) : null,
-          h('button', {
-            type: 'button', className: 'stt-btn',
-            disabled: hotkeyState.learning,
-            onClick: () => { hotkeyRuntime.learning = true; hotkeyRuntime.notify() },
-          }, say('hotkey.learn')),
-          hotkeyState.binding !== null
+          h('span', { className: 'stt-note' }, say('recordingKeys.holdHint')),
+        ),
+        recordingKeyRow('stop'),
+        h('p', { className: 'stt-note' }, say('recordingKeys.stopHint')),
+        keysState.learning !== null
+          ? h('div', { className: 'stt-listening' }, say('recordingKeys.pressNow'))
+          : null,
+        sameBinding(keysState.toggle, keysState.stop)
+          ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.conflict'))
+          : null,
+        h('div', { className: 'stt-row' },
+          h('span', { className: 'stt-card-title' }, say('recordingKeys.recent')),
+          keysState.toggle || keysState.stop
             ? h('button', {
-              type: 'button', className: 'stt-btn',
-              onClick: () => { hotkeyRuntime.save(null); hotkeyRuntime.learning = false; hotkeyRuntime.notify() },
-            }, say('hotkey.clear'))
+              type: 'button', className: 'stt-btn', style: { marginLeft: 'auto' },
+              onClick: () => {
+                recordingKeys.save('toggle', null)
+                recordingKeys.save('stop', null)
+                recordingKeys.cancelLearning()
+              },
+            }, say('remote.clearAll'))
             : null,
+        ),
+        recordingKeyLog,
+        h('p', { className: 'stt-note' }, say('recordingKeys.remote')),
+        h('label', { className: 'stt-toggle' },
+          h('input', {
+            type: 'checkbox',
+            checked: keysState.copyMode,
+            onChange: (event) => { recordingKeys.setCopyMode(event.target.checked) },
+          }),
+          say('recordingKeys.copy'),
         ),
       )
 
@@ -2721,10 +2858,7 @@ window.__ModuleLoader__.load({
           h('select', {
             className: 'stt-select stt-grow',
             value: deviceId,
-            onChange: (event) => {
-              setDeviceId(event.target.value)
-              store.write(STORAGE.microphone, event.target.value)
-            },
+            onChange: (event) => { selectMicrophone(event.target.value) },
             'aria-label': say('mic.label'),
             disabled: recording,
           },
@@ -2742,10 +2876,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'stt-grow' }, say('mic.bridge')),
             h('button', {
               type: 'button', className: 'stt-btn',
-              onClick: () => {
-                setDeviceId(bridgeDevice.deviceId)
-                store.write(STORAGE.microphone, bridgeDevice.deviceId)
-              },
+              onClick: () => { selectMicrophone(bridgeDevice.deviceId) },
             }, say('mic.useBridge')),
           )
           : null,
@@ -2936,84 +3067,6 @@ window.__ModuleLoader__.load({
           : null,
       )
 
-      const bindingRow = (which) => {
-        const binding = bindings[which]
-        const listening = bindingFor === which
-        return h('div', { key: which, className: 'stt-binding' },
-          h('span', { className: 'stt-binding-label' }, say(which === 'toggle' ? 'remote.toggle' : 'remote.stop')),
-          h('code', { className: 'stt-code' }, binding ? binding.label : say('remote.unbound')),
-          h('div', { className: 'stt-binding-actions' },
-            h('button', {
-              type: 'button', className: 'stt-btn', 'data-active': listening ? 'true' : 'false',
-              onClick: () => { setBindingFor(listening ? null : which) },
-            }, listening ? say('remote.listening') : binding ? say('remote.rebind') : say('remote.bind')),
-            binding
-              ? h('button', { type: 'button', className: 'stt-btn', onClick: () => { clearBinding(which) } }, say('remote.clear'))
-              : null,
-          ),
-        )
-      }
-
-      const keyLog = recentKeys.length === 0
-        ? h('p', { className: 'stt-note' }, say('remote.keyLogEmpty'))
-        : h('div', { className: 'stt-log' },
-          ...recentKeys.map((row) => h('div', {
-            key: row.id, className: 'stt-log-row', 'data-match': row.matched ? 'true' : 'false',
-          },
-            h('span', { className: 'stt-time' }, row.at),
-            h('code', { className: 'stt-code' }, row.key),
-            h('span', {}, row.code),
-            row.matched ? h('span', {}, say('remote.triggered')) : null,
-          )),
-        )
-
-      const remoteSection = h('section', {
-        className: 'stt-card', ref: remoteCardRef, 'aria-labelledby': 'stt-hant-remote',
-      },
-        h('div', { className: 'stt-card-head' },
-          h('h2', { className: 'stt-card-title', id: 'stt-hant-remote' }, say('section.remote')),
-          h('span', { className: 'stt-card-hint' }, say('remote.headHint')),
-        ),
-        h('div', { className: 'stt-row' },
-          h(StatusPill, { tone: bindings.toggle || bindings.stop ? 'success' : 'muted' },
-            bindings.toggle || bindings.stop ? say('remote.ready') : say('remote.idle')),
-          h('span', { className: 'stt-note' }, say('remote.scope')),
-        ),
-        bindingRow('toggle'),
-        h('div', { className: 'stt-subrow' },
-          h('label', { className: 'stt-toggle' },
-            h('input', {
-              type: 'checkbox',
-              checked: holdMode,
-              onChange: (event) => {
-                const next = event.target.checked
-                setHoldMode(next)
-                store.write(STORAGE.remoteHold, next ? '1' : '')
-              },
-            }),
-            say('remote.hold'),
-          ),
-          h('span', { className: 'stt-note' }, say('remote.holdHint')),
-        ),
-        bindingRow('stop'),
-        h('p', { className: 'stt-note' }, say('remote.stopHint')),
-        bindingFor
-          ? h('div', { className: 'stt-listening' }, say('remote.pressNow'))
-          : null,
-        sameBinding(bindings.toggle, bindings.stop)
-          ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('remote.conflict'))
-          : null,
-        h('div', { className: 'stt-row' },
-          h('span', { className: 'stt-card-title' }, say('remote.keyLog')),
-          bindings.toggle || bindings.stop
-            ? h('button', { type: 'button', className: 'stt-btn', style: { marginLeft: 'auto' }, onClick: clearAllBindings }, say('remote.clearAll'))
-            : null,
-        ),
-        keyLog,
-        h('p', { className: 'stt-note' }, say('remote.media')),
-        h('p', { className: 'stt-note' }, say('remote.bridge')),
-      )
-
       return h('div', { className: 'stt-root' },
         h(Styles),
         h('div', { className: 'stt-scroll' },
@@ -3030,14 +3083,13 @@ window.__ModuleLoader__.load({
             missingService,
             providersSection,
             conversionSection,
-            hotkeySection,
+            recordingKeysSection,
             // HID key capture is implemented by the macOS helper only; the
             // Windows helper leaves the remote's keys to the OS.
             remoteMic?.platform === 'darwin' ? keysSection : null,
             bindingSection,
             remoteMicSection,
             recorderSection,
-            remoteSection,
             h('div', { className: 'stt-row' },
               h('span', { className: 'stt-note' }, say('panel.footnote')),
               h('span', { className: 'stt-note', style: { marginLeft: 'auto', fontFamily: MONO } },
@@ -3109,26 +3161,30 @@ window.__ModuleLoader__.load({
             label: () => t('panel.title'),
           }, PanelIcon)))
           dispose.push(ctx.effect(() => {
-            if (hotkeyRuntime.binding !== null) void warmHotkeyStream()
+            if (typeof window.addEventListener !== 'function') return () => {}
+            // One listener for every input device: a remote button arrives here
+            // exactly like a keyboard key, so a remote binding is not a
+            // prerequisite for recording from the microphone.
             const onDown = (event) => {
-              if (hotkeyRuntime.learning) { if (captureHotkey(event)) event.preventDefault(); return }
-              if (!hotkeyMatches(event, hotkeyRuntime.binding)) return
-              if (event.repeat) return
-              event.preventDefault()
-              void startHotkeyRecording()
+              if (recordingKeys.handleDown(event)) {
+                event.preventDefault()
+                event.stopPropagation()
+              }
             }
             const onUp = (event) => {
-              if (!hotkeyRuntime.active || !hotkeyMatches(event, hotkeyRuntime.binding)) return
-              void stopHotkeyRecording()
+              if (recordingKeys.handleUp(event)) {
+                event.preventDefault()
+                event.stopPropagation()
+              }
             }
-            if (typeof window.addEventListener !== 'function') return () => {}
             window.addEventListener('keydown', onDown, true)
             window.addEventListener('keyup', onUp, true)
             return () => {
               window.removeEventListener('keydown', onDown, true)
               window.removeEventListener('keyup', onUp, true)
+              micSession.cancel()
             }
-          }, 'dsh-stt-hant: keyboard hotkey'))
+          }, 'dsh-stt-hant: recording keys'))
           dispose.push(ctx.slots.inject('main', () => ctx.slots.register({
             name: 'main',
             key: PANEL_ID,
