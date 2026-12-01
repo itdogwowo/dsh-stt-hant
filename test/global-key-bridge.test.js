@@ -5,7 +5,9 @@ import { EventEmitter } from 'node:events'
 import {
   createGlobalKeyBridge,
   globalKeySupportFor,
+  normalizeLaunch,
   parseHelperLine,
+  provisionScriptedHelper,
 } from '../lib/global-key-bridge.js'
 
 /**
@@ -21,7 +23,10 @@ function createFakeChild() {
   child.written = []
   child.stdinEnded = false
   child.killed = false
-  child.stdin = { end: () => { child.stdinEnded = true } }
+  child.stdin = {
+    end: () => { child.stdinEnded = true },
+    write: (text) => { child.written.push(String(text)) },
+  }
   child.kill = () => { child.killed = true }
   child.say = (line) => child.stdout.emit('data', `${line}\n`)
   return child
@@ -33,6 +38,9 @@ function createBridge(overrides = {}) {
     platform: 'win32',
     cacheDir: overrides.cacheDir ?? 'C:\\tmp\\cache',
     provision: async () => 'C:\\tmp\\cache\\native\\hash\\global-key.exe',
+    // No failover unless a test asks for it: otherwise the real provisioning
+    // would go looking for a Python on the machine running the tests.
+    provisionFallback: async () => null,
     spawn: () => child,
     log: () => {},
     ...overrides.options,
@@ -117,10 +125,117 @@ test('a helper that dies before saying ready points at endpoint protection', asy
   const { bridge, child } = createBridge()
   await bridge.start()
   child.emit('close', 1)
+  await new Promise((resolve) => setImmediate(resolve))
   const status = bridge.status()
   assert.equal(status.running, false)
   assert.match(status.error, /端點防護/)
   assert.match(status.error, /白名單/)
+})
+
+test('a compiled helper killed at launch fails over to the scripted helper', async () => {
+  // The managed-machine shape: global-key.exe is deleted the moment it starts,
+  // so the compiled helper never reaches "ready". python.exe is already trusted.
+  const first = createFakeChild()
+  const second = createFakeChild()
+  const children = [first, second]
+  const spawned = []
+  const bridge = createGlobalKeyBridge({
+    platform: 'win32',
+    cacheDir: 'C:\\tmp\\cache',
+    provision: async () => 'C:\\cache\\global-key.exe',
+    provisionFallback: async () => ({ command: 'C:\\Python\\python.exe', args: ['-u', 'global-key.py'], runtime: 'python' }),
+    spawn: (command, args) => {
+      spawned.push({ command, args })
+      return children.shift()
+    },
+    log: () => {},
+  })
+  await bridge.start()
+  assert.equal(bridge.status().runtime, 'binary')
+  first.emit('close', 1)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(spawned[1], { command: 'C:\\Python\\python.exe', args: ['-u', 'global-key.py', '--hotkeys'] })
+  second.say(JSON.stringify({ t: 'ready', version: 1, devices: [] }))
+  const status = bridge.status()
+  assert.equal(status.running, true)
+  assert.equal(status.error, null)
+  assert.equal(status.runtime, 'python')
+  assert.equal(status.helper, 'C:\\Python\\python.exe')
+})
+
+test('failing over happens once, and a second death is reported as an error', async () => {
+  const first = createFakeChild()
+  const second = createFakeChild()
+  const children = [first, second]
+  let fallbackCalls = 0
+  const bridge = createGlobalKeyBridge({
+    platform: 'win32',
+    cacheDir: 'C:\\tmp\\cache',
+    provision: async () => 'C:\\cache\\global-key.exe',
+    provisionFallback: async () => {
+      fallbackCalls += 1
+      return { command: 'C:\\Python\\python.exe', args: [], runtime: 'python' }
+    },
+    spawn: () => children.shift(),
+    log: () => {},
+  })
+  await bridge.start()
+  first.emit('close', 1)
+  await new Promise((resolve) => setImmediate(resolve))
+  second.emit('close', 1)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fallbackCalls, 1)
+  assert.equal(bridge.status().running, false)
+  assert.match(bridge.status().error, /一啟動就結束/)
+})
+
+test('the scripted helper runs the shipped .py through the interpreter', async () => {
+  const scriptPath = 'C:\\plugin\\native\\global-key.py'
+  const plan = await provisionScriptedHelper({
+    platform: 'win32',
+    scriptPath,
+    env: {},
+    pathValue: 'C:\\Python314',
+    exists: (path) => path === scriptPath || path === 'C:\\Python314\\python.exe',
+  })
+  assert.deepEqual(plan, {
+    command: 'C:\\Python314\\python.exe',
+    args: ['-u', scriptPath],
+    runtime: 'python',
+  })
+})
+
+test('the scripted helper honours DSH_STT_HANT_PYTHON and skips missing pieces', async () => {
+  const scriptPath = 'C:\\plugin\\native\\global-key.py'
+  const explicit = await provisionScriptedHelper({
+    platform: 'win32',
+    scriptPath,
+    env: { DSH_STT_HANT_PYTHON: 'D:\\tools\\python.exe' },
+    pathValue: 'C:\\Python314',
+    exists: (path) => path === scriptPath || path === 'D:\\tools\\python.exe',
+  })
+  assert.equal(explicit.command, 'D:\\tools\\python.exe')
+  const noScript = await provisionScriptedHelper({
+    platform: 'win32', scriptPath, env: {}, exists: () => false,
+  })
+  assert.equal(noScript, null)
+  const noInterpreter = await provisionScriptedHelper({
+    platform: 'win32',
+    scriptPath,
+    env: {},
+    pathValue: 'C:\\nowhere',
+    exists: (path) => path === scriptPath,
+  })
+  assert.equal(noInterpreter, null)
+})
+
+test('a launch plan is either a bare path or a command with args', () => {
+  assert.deepEqual(normalizeLaunch('C:\\a\\b.exe'), { command: 'C:\\a\\b.exe', args: [], runtime: 'binary' })
+  assert.deepEqual(
+    normalizeLaunch({ command: 'python.exe', args: ['-u', 'x.py'], runtime: 'python' }),
+    { command: 'python.exe', args: ['-u', 'x.py'], runtime: 'python' },
+  )
+  assert.throws(() => normalizeLaunch(null), /啟動方式無效/)
 })
 
 test('stopping closes stdin first — the helper’s normal shutdown path', async () => {
@@ -155,6 +270,75 @@ test('dispose takes the helper down', async () => {
   assert.equal(child.stdinEnded, true)
   assert.equal(child.killed, true)
   assert.equal(bridge.status().running, false)
+})
+
+test('the helper is started in hotkey mode, which never sees other keys', async () => {
+  const spawned = []
+  const child = createFakeChild()
+  const bridge = createGlobalKeyBridge({
+    platform: 'win32',
+    cacheDir: 'C:\\tmp\\cache',
+    provision: async () => 'C:\\cache\\global-key.exe',
+    spawn: (command, args) => {
+      spawned.push({ command, args })
+      return child
+    },
+    log: () => {},
+  })
+  await bridge.start()
+  assert.deepEqual(spawned[0].args, ['--hotkeys'])
+  assert.equal(bridge.status().mode, 'hotkeys')
+})
+
+test('binding a key writes the registration commands the helper understands', async () => {
+  const { bridge, child } = createBridge()
+  await bridge.start()
+  child.say(JSON.stringify({ t: 'ready', version: 1, mode: 'hotkeys', devices: [] }))
+  bridge.bind([{ id: 'toggle', vk: 0x78 }, { id: 'stop', vk: 0x77 }])
+  const written = child.written.join('')
+  assert.match(written, /clear/)
+  assert.match(written, /bind toggle 120/)
+  assert.match(written, /bind stop 119/)
+  assert.match(written, /commit/)
+  // The helper answers with what it actually registered.
+  child.say(JSON.stringify({ t: 'bound', mode: 'hotkeys', keys: [{ id: 'toggle', vk: 120 }], failed: [] }))
+  assert.deepEqual(bridge.status().bindings, [{ id: 'toggle', vk: 120 }])
+  assert.equal(bridge.status().bindError, null)
+})
+
+test('a bind made before the helper is up is sent when it says ready', async () => {
+  const { bridge, child } = createBridge()
+  bridge.bind([{ id: 'toggle', vk: 0x78 }])
+  assert.equal(child.written.length, 0, 'nothing to write to yet')
+  await bridge.start()
+  child.say(JSON.stringify({ t: 'ready', version: 1, mode: 'hotkeys', devices: [] }))
+  assert.match(child.written.join(''), /bind toggle 120/)
+})
+
+test('a hotkey press becomes the same key event the page would produce', async () => {
+  const { bridge, child } = createBridge()
+  await bridge.start()
+  child.say(JSON.stringify({ t: 'ready', version: 1, mode: 'hotkeys', devices: [] }))
+  child.say(JSON.stringify({ t: 'hotkey', id: 'toggle', vk: 0x78 }))
+  const entry = bridge.status().recent[0]
+  assert.equal(entry.kind, 'key')
+  assert.equal(entry.down, true)
+  assert.equal(entry.key, 'F9')
+  assert.equal(entry.code, 'F9')
+  assert.equal(entry.hotkey, 'toggle')
+})
+
+test('a key Windows refuses to register is reported, not silently dropped', async () => {
+  const { bridge, child } = createBridge()
+  await bridge.start()
+  child.say(JSON.stringify({ t: 'ready', version: 1, mode: 'hotkeys', devices: [] }))
+  child.say(JSON.stringify({
+    t: 'bound', mode: 'hotkeys', keys: [], failed: [{ id: 'toggle', vk: 120, error: 1409 }],
+  }))
+  const status = bridge.status()
+  assert.deepEqual(status.bindings, [])
+  assert.match(status.bindError, /1409/)
+  assert.match(status.bindError, /佔用/)
 })
 
 test('helper noise is ignored and only JSON lines count', () => {

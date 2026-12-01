@@ -33,6 +33,10 @@ internal static class GlobalKey
     private const string ClassName = "DshSttHantGlobalKey";
     private const int WM_INPUT = 0x00FF;
     private const int WM_DESTROY = 0x0002;
+    private const int WM_QUIT = 0x0012;
+    private const int WM_HOTKEY = 0x0312;
+    private const int WM_APP = 0x8000;
+    private const uint MOD_NOREPEAT = 0x4000;
     private const uint RID_INPUT = 0x10000003;
     private const uint RIDI_DEVICENAME = 0x20000007;
     private const uint RIM_TYPEKEYBOARD = 1;
@@ -153,6 +157,18 @@ internal static class GlobalKey
     private static extern void PostQuitMessage(int code);
 
     [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostThreadMessage(uint threadId, uint message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -186,6 +202,21 @@ internal static class GlobalKey
     private static bool altDown;
     private static bool metaDown;
     private static IntPtr window;
+    // The message loop owns the window; stdin is watched from another thread.
+    private static uint mainThreadId;
+    private static volatile bool queueReady;
+    // "listen" watches every key (Raw Input); "hotkeys" only subscribes to the
+    // keys the host asks for, so Windows never shows this process the rest of
+    // the keyboard. The panel uses hotkeys: registering one shortcut is not the
+    // fingerprint of a keylogger, and it survives endpoint protection.
+    private static string mode = "listen";
+    private static readonly Dictionary<string, int> HotkeyNumbers = new Dictionary<string, int>();
+    private static readonly Dictionary<string, int> HotkeyVks = new Dictionary<string, int>();
+    private static readonly Dictionary<int, string> HotkeySlots = new Dictionary<int, string>();
+    private static readonly List<string> BindQueue = new List<string>();
+    private static readonly List<string> BindFailed = new List<string>();
+    private static readonly object BindLock = new object();
+    private static int hotkeyNext = 100;
 
     private static void Main(string[] args)
     {
@@ -203,6 +234,7 @@ internal static class GlobalKey
                 return;
             }
         }
+        mode = Array.IndexOf(args, "--hotkeys") >= 0 ? "hotkeys" : "listen";
 
         // stdin is the shutdown channel: the host closes it to stop the helper,
         // so a host that dies without cleaning up still takes this process down.
@@ -220,29 +252,38 @@ internal static class GlobalKey
     {
         try
         {
-            while (Console.In.ReadLine() != null)
+            string line;
+            while ((line = Console.In.ReadLine()) != null)
             {
-                // No commands yet; reading keeps the pipe open until the host
-                // closes it.
+                // Plain-word commands, so no JSON library is needed here:
+                // "clear", "bind <slot> <vk>", "commit".
+                string text = line.Trim();
+                if (text.Length == 0) continue;
+                lock (BindLock) { BindQueue.Add(text); }
+                // Hotkeys must be registered on the window's thread, so this
+                // thread only queues the command and wakes that thread up.
+                if (queueReady) PostThreadMessage(mainThreadId, WM_APP, IntPtr.Zero, IntPtr.Zero);
             }
         }
         catch
         {
             // A closed stdin is the normal shutdown path.
         }
-        IntPtr handle = window;
-        if (handle != IntPtr.Zero)
-        {
-            try { DestroyWindow(handle); } catch { /* already gone */ }
-        }
-        else
+        // DestroyWindow from this thread does not wake the main thread's
+        // GetMessage, so the helper would ignore its own shutdown. Post WM_QUIT
+        // to the queue the window was created on instead.
+        for (int attempt = 0; attempt < 500 && !queueReady; attempt += 1) Thread.Sleep(10);
+        if (!queueReady)
         {
             Environment.Exit(0);
+            return;
         }
+        PostThreadMessage(mainThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
     }
 
     private static bool RunMessageLoop()
     {
+        mainThreadId = GetCurrentThreadId();
         WNDCLASSEX windowClass = new WNDCLASSEX();
         windowClass.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
         windowClass.style = 0;
@@ -263,25 +304,38 @@ internal static class GlobalKey
             return false;
         }
 
-        RAWINPUTDEVICE[] devices = new RAWINPUTDEVICE[1];
-        devices[0].UsagePage = 0x01;
-        devices[0].Usage = 0x06;
-        devices[0].Flags = RIDEV_INPUTSINK;
-        devices[0].Target = window;
-        if (!RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE))))
+        if (mode == "listen")
         {
-            EmitError("RegisterRawInputDevices failed: " + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture));
-            return false;
+            RAWINPUTDEVICE[] devices = new RAWINPUTDEVICE[1];
+            devices[0].UsagePage = 0x01;
+            devices[0].Usage = 0x06;
+            devices[0].Flags = RIDEV_INPUTSINK;
+            devices[0].Target = window;
+            if (!RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE))))
+            {
+                EmitError("RegisterRawInputDevices failed: " + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture));
+                return false;
+            }
         }
 
-        Write("{\"t\":\"ready\",\"version\":1,\"platform\":\"win32\",\"devices\":" + DevicesArray() + "}");
+        Write("{\"t\":\"ready\",\"version\":1,\"platform\":\"win32\",\"mode\":\"" + mode + "\",\"devices\":" + DevicesArray() + "}");
+        // From here on a stdin EOF can be answered with a WM_QUIT, and a bind
+        // that arrived during startup can be applied.
+        queueReady = true;
+        DrainBindQueue();
 
         MSG message;
         while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0)
         {
+            if (message.message == WM_APP)
+            {
+                DrainBindQueue();
+                continue;
+            }
             TranslateMessage(ref message);
             DispatchMessage(ref message);
         }
+        DestroyWindow(window);
         return true;
     }
 
@@ -290,6 +344,11 @@ internal static class GlobalKey
         if (message == WM_INPUT)
         {
             HandleRawInput(lParam);
+            return IntPtr.Zero;
+        }
+        if (message == WM_HOTKEY)
+        {
+            HandleHotkey(wParam.ToInt32());
             return IntPtr.Zero;
         }
         if (message == WM_DESTROY)
@@ -433,6 +492,108 @@ internal static class GlobalKey
     private static string DevicesJson()
     {
         return "{\"ok\":true,\"version\":1,\"platform\":\"win32\",\"devices\":" + DevicesArray() + "}";
+    }
+
+    // ── hotkey mode ──
+    // Windows only reports "pressed", never release, and swallows the key for
+    // every other program. That is the price of not reading the keyboard.
+
+    private static void DrainBindQueue()
+    {
+        string[] commands;
+        lock (BindLock)
+        {
+            commands = BindQueue.ToArray();
+            BindQueue.Clear();
+        }
+        for (int index = 0; index < commands.Length; index += 1)
+        {
+            ApplyCommand(commands[index]);
+        }
+    }
+
+    private static void ApplyCommand(string command)
+    {
+        string[] parts = command.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return;
+        if (parts[0] == "clear")
+        {
+            UnregisterAll();
+            BindFailed.Clear();
+            return;
+        }
+        if (parts[0] == "bind" && parts.Length >= 3)
+        {
+            int vk;
+            if (!int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out vk)) return;
+            BindOne(parts[1], vk);
+            return;
+        }
+        if (parts[0] == "commit") EmitBound();
+    }
+
+    private static void UnregisterAll()
+    {
+        foreach (int number in HotkeyNumbers.Values)
+        {
+            UnregisterHotKey(window, number);
+        }
+        HotkeyNumbers.Clear();
+        HotkeyVks.Clear();
+        HotkeySlots.Clear();
+    }
+
+    private static void BindOne(string slot, int vk)
+    {
+        int previous;
+        if (HotkeyNumbers.TryGetValue(slot, out previous))
+        {
+            UnregisterHotKey(window, previous);
+            HotkeyNumbers.Remove(slot);
+            HotkeySlots.Remove(previous);
+            HotkeyVks.Remove(slot);
+        }
+        int number = hotkeyNext;
+        hotkeyNext += 1;
+        if (!RegisterHotKey(window, number, MOD_NOREPEAT, (uint)vk))
+        {
+            BindFailed.Add("{\"id\":\"" + Escape(slot) + "\",\"vk\":"
+                + vk.ToString(CultureInfo.InvariantCulture) + ",\"error\":"
+                + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture) + "}");
+            return;
+        }
+        HotkeyNumbers[slot] = number;
+        HotkeyVks[slot] = vk;
+        HotkeySlots[number] = slot;
+    }
+
+    private static void EmitBound()
+    {
+        StringBuilder json = new StringBuilder(128);
+        json.Append("{\"t\":\"bound\",\"mode\":\"hotkeys\",\"keys\":[");
+        bool first = true;
+        foreach (KeyValuePair<string, int> pair in HotkeyVks)
+        {
+            if (!first) json.Append(',');
+            first = false;
+            json.Append("{\"id\":\"").Append(Escape(pair.Key));
+            json.Append("\",\"vk\":").Append(pair.Value.ToString(CultureInfo.InvariantCulture)).Append('}');
+        }
+        json.Append("],\"failed\":[");
+        json.Append(string.Join(",", BindFailed.ToArray()));
+        json.Append("]}");
+        BindFailed.Clear();
+        Write(json.ToString());
+    }
+
+    private static void HandleHotkey(int number)
+    {
+        string slot;
+        if (!HotkeySlots.TryGetValue(number, out slot)) return;
+        int vk;
+        HotkeyVks.TryGetValue(slot, out vk);
+        Write("{\"t\":\"hotkey\",\"id\":\"" + Escape(slot) + "\",\"vk\":"
+            + vk.ToString(CultureInfo.InvariantCulture) + "}");
     }
 
     private static string Escape(string value)

@@ -17,11 +17,18 @@ Bluetooth remote.
   and a glossary, editable live in the console's “Traditional conversion” card
   (persisted in `~/.dsh/cache/dsh-stt-hant/convert.json`).
 - Recording keys work in two modes: in-window (the page listens to `keydown`, so
-  DSH must have focus) and **global** (Windows only): the host runs a small Raw
-  Input helper (`native/global-key.cs`) that reports every key the OS sees, so
-  the same bindings fire while you are in another app. Raw Input is passive —
-  keys are never swallowed — and the page listener steps aside while the stream
-  is live, so one press never records twice.
+  DSH must have focus) and **global** (Windows only): the panel hands its
+  bindings to the host, which registers just those keys with Windows
+  (`RegisterHotKey` through `native/global-key.cs`). The helper never sees any
+  other key — that is the point: reading the whole keyboard is the shape of a
+  keylogger and managed machines quarantine it, while subscribing to one
+  shortcut is an ordinary thing every launcher does. The price is that a hotkey
+  reports press only, so the keyboard version is press-once/again; the remote
+  keeps push-to-talk because its button is driven by the ATVV audio stream.
+  If the compiled helper is quarantined anyway, the host falls back to the same
+  protocol implemented in Python (`native/global-key.py`), which needs no
+  executable. The page listener steps aside while the stream is live, so one
+  press never records twice.
 - Client: `sidebar.panellist` entry + `main` panel, using the existing
   `ctx.remote.speech` calls. Plain-JS module factory, no build step. It covers
   service status, recognizer selection, model preparation (progress, download

@@ -17,22 +17,22 @@ function createScope() {
 }
 
 /** Minimal node:http request/response doubles. */
-function call(route, { method = 'GET', url = route.path } = {}) {
+function call(route, { method = 'GET', url = route.path, body = null } = {}) {
   return new Promise((resolve) => {
     const response = new EventEmitter()
     response.headersSent = false
     response.writeHead = function writeHead(code, values) { this.code = code; this.headers = values }
     response.write = () => true
     response.end = (payload) => resolve({ code: response.code, headers: response.headers, body: payload })
-    const request = {
-      method,
-      url,
-      headers: { host: '127.0.0.1:3080' },
-      resume() {},
-      destroy() {},
-      on() { return this },
-    }
+    const request = new EventEmitter()
+    request.method = method
+    request.url = url
+    request.headers = { host: '127.0.0.1:3080' }
+    request.resume = () => {}
+    request.destroy = () => {}
     void route.handler(request, response)
+    if (body !== null) request.emit('data', Buffer.from(JSON.stringify(body)))
+    request.emit('end')
   })
 }
 
@@ -61,6 +61,7 @@ test('the key routes expose status, start and stop', async () => {
   registerGlobalKeyRoutes(scope, keys, () => {})
   const byPath = new Map(routes.map((route) => [route.path, route]))
   assert.deepEqual([...byPath.keys()].sort(), [
+    '/stt-hant/keys/bind',
     '/stt-hant/keys/events',
     '/stt-hant/keys/start',
     '/stt-hant/keys/status',
@@ -92,7 +93,36 @@ test('the key routes refuse the wrong methods', async () => {
   assert.equal(get.code, 405)
   const post = await call(byPath.get('/stt-hant/keys/stop'), { method: 'GET' })
   assert.equal(post.code, 405)
+  const bind = await call(byPath.get('/stt-hant/keys/bind'), { method: 'GET' })
+  assert.equal(bind.code, 405)
   assert.deepEqual(calls, [], 'a refused request never starts or stops the helper')
+})
+
+test('the panel’s bindings become hotkeys, and keys Windows cannot take are reported', async () => {
+  const { scope, routes } = createScope()
+  const bound = []
+  const { keys } = createKeys({
+    bind: (entries) => {
+      bound.push(entries)
+      return keys.status()
+    },
+  })
+  registerGlobalKeyRoutes(scope, keys, () => {})
+  const route = routes.find((candidate) => candidate.path === '/stt-hant/keys/bind')
+  const response = await call(route, {
+    method: 'POST',
+    body: {
+      keys: [
+        { slot: 'toggle', key: 'F9', code: 'F9' },
+        { slot: 'stop', key: 'Control', code: 'ControlRight' },
+      ],
+    },
+  })
+  assert.equal(response.code, 200)
+  const payload = parse(response)
+  assert.deepEqual(payload.registered, [{ id: 'toggle', vk: 0x78 }])
+  assert.deepEqual(payload.skipped.map((entry) => entry.slot), ['stop'], 'a lone modifier cannot be a hotkey')
+  assert.deepEqual(bound[0], [{ id: 'toggle', vk: 0x78 }])
 })
 
 test('a helper that cannot start answers 502 with the reason', async () => {

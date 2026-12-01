@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.15.0'
+    const PLUGIN_VERSION = '0.16.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     const KEY_NAMES = {
@@ -170,6 +170,8 @@ window.__ModuleLoader__.load({
         this[which] = list
         this.persist(which)
         this.notify()
+        // A hotkey registration is a copy of these bindings; keep it in step.
+        scheduleGlobalBindingsSync()
       },
       add(which, binding) {
         const kept = this[which].filter((existing) => !sameBinding(existing, binding))
@@ -243,6 +245,7 @@ window.__ModuleLoader__.load({
         this.persist(which)
         this.learning = null
         this.notify()
+        scheduleGlobalBindingsSync()
         return true
       },
       handleDown(event) {
@@ -269,7 +272,10 @@ window.__ModuleLoader__.load({
           if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
             void micSession.stop()
           } else if (micSession.phase === 'idle' || micSession.phase === 'feedback' || micSession.phase === 'error') {
-            if (this.hold) this.holdKey = { key: event.key, code: event.code }
+            // A system hotkey reports only "pressed", so holding cannot work
+            // there: falling back to toggle keeps the recording stoppable.
+            const hotkeyOnly = globalKeysOwnInput() && globalKeysRuntime.status?.mode === 'hotkeys'
+            if (this.hold && !hotkeyOnly) this.holdKey = { key: event.key, code: event.code }
             void micSession.start()
           }
         } else if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
@@ -828,18 +834,23 @@ window.__ModuleLoader__.load({
       stream: null,
       polling: false,
       timer: 0,
+      bindTimer: 0,
       refs: 0,
       seenId: 0,
       seeded: false,
       started: null, // in-flight start promise, so a remount does not re-POST
       listeners: new Set(),
+      skipped: [],
       snapshot() {
         return {
           enabled: this.enabled,
           status: this.status,
           error: this.error,
+          skipped: this.skipped,
           platform: this.status?.platform ?? null,
           support: this.status?.support ?? null,
+          mode: this.status?.mode ?? null,
+          bindError: this.status?.bindError ?? null,
         }
       },
     }
@@ -973,6 +984,44 @@ window.__ModuleLoader__.load({
       return body
     }
 
+    /**
+     * Tell the host which keys to register as system hotkeys. The page owns the
+     * bindings, so it is the only place that knows them; in hotkey mode Windows
+     * reports just these keys and nothing else.
+     */
+    async function syncGlobalBindings() {
+      if (!globalKeysRuntime.enabled) return
+      // Only the two microphone keys are registered: the remote's own button is
+      // driven by its audio stream (ATVV), and a lone modifier cannot be a
+      // system hotkey anyway.
+      const keys = []
+      for (const slot of ['toggle', 'stop']) {
+        for (const binding of recordingKeys[slot] ?? []) {
+          keys.push({ slot, key: binding.key, code: binding.code })
+        }
+      }
+      try {
+        const status = await fetchJson('/stt-hant/keys/bind', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ keys }),
+        })
+        applyGlobalKeyStatus(status)
+        globalKeysRuntime.skipped = Array.isArray(status?.skipped) ? status.skipped : []
+        notifyGlobalKeys()
+      } catch (error) {
+        globalKeysRuntime.error = errorText(error)
+        notifyGlobalKeys()
+      }
+    }
+
+    /** Coalesce the burst of writes a rebind produces into one request. */
+    function scheduleGlobalBindingsSync() {
+      if (!globalKeysRuntime.enabled) return
+      window.clearTimeout(globalKeysRuntime.bindTimer)
+      globalKeysRuntime.bindTimer = window.setTimeout(() => { void syncGlobalBindings() }, 150)
+    }
+
     /** Start the helper (once) and subscribe to its stream. */
     function ensureGlobalKeys() {
       if (!globalKeysRuntime.enabled) return Promise.resolve()
@@ -994,6 +1043,8 @@ window.__ModuleLoader__.load({
           }
           notifyGlobalKeys()
         }
+        // The helper only knows which keys matter after it is up.
+        void syncGlobalBindings()
       })().finally(() => { globalKeysRuntime.started = null })
       return globalKeysRuntime.started
     }
@@ -1097,7 +1148,9 @@ window.__ModuleLoader__.load({
       'globalKeys.starting': '全域按鍵：啟動中…',
       'globalKeys.error': '全域按鍵：錯誤',
       'globalKeys.hint': '打開後，錄音鍵在整個系統都有效——你正在用記事本、瀏覽器、終端機都可以按。插件在背景聽鍵盤，但只是旁聽，不會攔住按鍵，打字照常。',
-      'globalKeys.limit': '限制：管理員權限的視窗在前景時可能收不到；綁字母仍然會同時打字，所以請綁 F 鍵或遙控器鍵。macOS 要「輸入監控」權限，暫時未支援。',
+      'globalKeys.limit': '限制：快捷鍵會吞掉你綁定的那個鍵（其他程式收不到），所以請綁 F 鍵；綁字母會令該字母在整個系統打不出來。macOS 要「輸入監控」權限，暫時未支援。',
+      'globalKeys.hotkeyHold': '這個模式用 Windows 系統快捷鍵：只訂閱你綁定的鍵，其他按鍵插件完全看不到。代價是按一下開始、再按一下結束——要按住說話請用遙控器（它靠音訊流，仍然支援按住）。',
+      'globalKeys.skipped': '以下鍵未能註冊成系統快捷鍵（多半是修飾鍵或被系統佔用），請改綁 F 鍵：{keys}',
       'recordingKeys.recording': '錄音中…',
       'recordingKeys.transcribing': '辨識中…',
       'recordingKeys.error': '錯誤：{message}',
@@ -1347,7 +1400,9 @@ window.__ModuleLoader__.load({
       'globalKeys.starting': 'Global keys: starting…',
       'globalKeys.error': 'Global keys: error',
       'globalKeys.hint': 'With this on the recording keys work system-wide — in Notepad, a browser, a terminal. The plugin listens in the background, only passively: it never swallows a key, so typing is unaffected.',
-      'globalKeys.limit': 'Limits: a window running as administrator may not be seen; a bound letter still types, so prefer F-keys or the remote button. macOS needs the Input Monitoring permission and is not supported yet.',
+      'globalKeys.limit': 'Limits: the hotkey swallows the key it binds (other programs never see it), so bind an F-key; binding a letter makes that letter unusable system-wide. macOS needs the Input Monitoring permission and is not supported yet.',
+      'globalKeys.hotkeyHold': 'This mode uses Windows system hotkeys: only the keys you bind are subscribed, and the plugin never sees any other key. The price is press-once to start, press-again to stop — for push-to-talk keep using the remote (it is driven by its audio stream and still supports holding).',
+      'globalKeys.skipped': 'These keys cannot be registered as system hotkeys (usually modifiers or keys Windows reserves); bind an F-key instead: {keys}',
       'recordingKeys.recording': 'Recording…',
       'recordingKeys.transcribing': 'Transcribing…',
       'recordingKeys.error': 'Error: {message}',
@@ -3402,6 +3457,9 @@ window.__ModuleLoader__.load({
             h('input', {
               type: 'checkbox',
               checked: keysState.hold,
+              // System hotkeys have no release event, so holding cannot work
+              // while they are the input path.
+              disabled: globalState.enabled && globalState.mode === 'hotkeys',
               onChange: (event) => { recordingKeys.setHold(event.target.checked) },
             }),
             say('recordingKeys.hold'),
@@ -3426,6 +3484,17 @@ window.__ModuleLoader__.load({
         ),
         h('p', { className: 'stt-note' }, say('globalKeys.hint')),
         h('p', { className: 'stt-note' }, say('globalKeys.limit')),
+        globalState.mode === 'hotkeys'
+          ? h('p', { className: 'stt-note' }, say('globalKeys.hotkeyHold'))
+          : null,
+        globalState.bindError
+          ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.bindError)
+          : null,
+        globalState.skipped.length > 0
+          ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('globalKeys.skipped', {
+            keys: globalState.skipped.map((entry) => entry.key || entry.code || '?').join('、'),
+          }))
+          : null,
         globalState.error
           ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.error)
           : null,

@@ -18,9 +18,10 @@ import { selfRejection } from './lib/http-fence.js'
 import { createRemoteMicBridge, defaultCacheDir } from './lib/native-bridge.js'
 import { createTextinBridge } from './lib/textin-bridge.js'
 import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
+import { virtualKeyFor } from './lib/key-map.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.15.0'
+export const HOST_VERSION = '0.16.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -522,6 +523,41 @@ export function registerGlobalKeyRoutes(scope, keys, warn) {
       // otherwise overwrite the reason this request actually failed with.
       sendJson(res, 502, { ...keys.status(), ok: false, error: message, hostVersion: HOST_VERSION })
     }
+  })
+
+  // The hotkey list is the panel's, not the host's: the page owns the bindings,
+  // so it tells the host which keys to register. Bindings that cannot become a
+  // system hotkey (modifiers, keys Windows reserves) come back in `skipped`.
+  route('exact', '/stt-hant/keys/bind', async (req, res) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method not allowed' })
+      return
+    }
+    let body = null
+    try {
+      body = await readJsonBody(req, 16 * 1024)
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+      return
+    }
+    const wanted = Array.isArray(body?.keys) ? body.keys : []
+    const registered = []
+    const skipped = []
+    for (const entry of wanted) {
+      const slot = typeof entry?.slot === 'string' ? entry.slot : ''
+      const vk = virtualKeyFor(entry)
+      if (slot === '' || vk === null) {
+        skipped.push({
+          slot,
+          key: typeof entry?.key === 'string' ? entry.key : '',
+          code: typeof entry?.code === 'string' ? entry.code : '',
+        })
+        continue
+      }
+      registered.push({ id: slot, vk })
+    }
+    if (typeof keys.bind === 'function') keys.bind(registered)
+    sendJson(res, 200, { ...keys.status(), ok: true, registered, skipped, hostVersion: HOST_VERSION })
   })
 
   route('exact', '/stt-hant/keys/stop', async (req, res) => {

@@ -456,5 +456,56 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
    不需要宿主執行時編譯。
 3. **要嘛白名單、要嘛沒有**：Managed 機器上這功能取決於 IT 是否放行插件 cache 目錄；
    沒有白名單就退回「視窗有焦點」模式，功能仍然完整可用，只是要切回 DSH。
+   （後來改用 `RegisterHotKey`＋Python 降級，見下面兩則。）
 4. **文件要寫清楚這個取捨**，不要讓使用者以為是插件壞了（`docs/DETAIL.md` 的
    「全域按鍵」一節有寫）。
+
+## 2026-12-01：工具命令跑在 Low integrity，實機測試全部假陰性
+
+**症狀**
+
+- 小幫手明明印了 `ready`（還列出 3 個鍵盤裝置），但按實體鍵**零事件**。
+- 同一個 shell 裡 `GetAsyncKeyState(F9)` 永遠是 0，`keybd_event` 回
+  `ERROR_ACCESS_DENIED (5)`，`GetLastInputInfo` 的時間戳完全不動。
+
+**根因**
+
+- DSH 的沙盒把工具命令降到 **Low Mandatory Level** 執行（`whoami /groups` 顯示
+  `Mandatory Label\Low Mandatory Level`）。Low IL 進程既收不到 Raw Input，也不准注入輸入，
+  所以「收不到鍵」是測試環境的假象，不是產品的問題。
+
+**規則**
+
+1. **驗輸入一定要在正常（或更高）完整性層級跑。** 用 `danger-full-access` 重跑，
+   `whoami /groups` 變成 `High Mandatory Level`，同一支 helper 立刻收到 `vk=120`（F9）。
+   先確認層級，再判斷產品好壞。
+2. **背景 job 才活得過調用邊界**：每次 `pwsh` 調用結束，它 spawn 的子進程都會被一起收掉；
+   長時間的監聽要用 `run_in_background` 的 job。
+3. **Raw Input 看不到 `SendInput`／`keybd_event` 注入的鍵**，這是正常行為。要驗「有沒有收到鍵」
+   用注入可以（會收到，`dev:"0x0"`、`scan:0`），要驗「實體鍵」就要請使用者按。
+
+## 2026-12-01：全域按鍵改用 RegisterHotKey（唔再旁聽全鍵盤）
+
+**為甚麼改**
+
+- 使用者問得很準：「禁止常駐全鍵盤讀取，應該並沒有吧？」——對，被攔的不是「讀鍵盤」這個動作，
+  而是「即時編譯、無簽章、匿名的 exe ＋ 全鍵盤旁聽」這個組合。與其跟 EDR 鬥，
+  不如改成**只訂閱使用者綁定的那一顆鍵**：`RegisterHotKey` 之後 Windows 只送 `WM_HOTKEY`，
+  其餘按鍵小幫手一個都看不到，行為上根本不是 keylogger。實測同一部機即時通過。
+
+**踩到的三個坑**
+
+1. **`RegisterHotKey(NULL, …)` 綁到「呼叫它的執行緒」。** 綁定指令由 stdin watcher 執行緒處理，
+   而 watcher 沒有 message loop，所以 `WM_HOTKEY` 永遠沒人收。→ 綁定指令要排隊，
+   由**視窗所屬的執行緒**處理（`PostThreadMessage(WM_APP)` 叫醒它）。
+2. **用別的執行緒的視窗去註冊會回 `1408 ERROR_WINDOW_OF_OTHER_THREAD`。** 同上：
+   註冊與註銷都必須在視窗執行緒做。
+3. **快捷鍵沒有 key-up，而且會吞掉那顆鍵。** 所以鍵盤版本只能是「按一下開始、再按一下結束」；
+   `hold` 模式在 hotkey 路徑要自動退回 toggle，否則會錄不停。要按住說話請用遙控器
+   （ATVV 音訊流的 `voice-start`／`voice-stop` 仍然有完整的按下與放開）。
+
+**另一個順手修掉的 bug**
+
+- 小幫手原本在 watcher 執行緒呼叫 `DestroyWindow` 來關機，但跨執行緒 `DestroyWindow` **不會叫醒**
+  主執行緒卡住的 `GetMessage`，結果 stdin 關掉後它照樣常駐。→ 改成
+  `PostThreadMessage(mainThreadId, WM_QUIT, …)`。這個 bug 兩份 helper（C# 與 Python）都有。

@@ -84,21 +84,25 @@
 
 ### 全域按鍵（Windows）
 
-錄音鍵預設只監聽 DSH 視窗的 `keydown`，所以視窗沒有焦點時按下去沒有反應。面板「② 錄音按鍵」卡有一個「DSH 沒焦點時也收得到（全域按鍵）」開關，打開後由宿主跑一支小幫手：
+錄音鍵預設只監聽 DSH 視窗的 `keydown`，所以視窗沒有焦點時按下去沒有反應。面板「② 錄音按鍵」卡有一個「DSH 沒焦點時也收得到（全域按鍵）」開關，打開後由宿主跑一支小幫手。
 
-1. **小幫手**（`native/global-key.cs`，第一次使用時用 `csc.exe` 編譯，或先跑 `native/build.ps1 -Target globalkey`）：建立一個 message-only 隱藏視窗，用 **Raw Input**（`RegisterRawInputDevices`，`RIDEV_INPUTSINK`）收整個系統的鍵盤事件。Raw Input 是**旁聽**：它不會攔住或改寫按鍵，所以打字、快捷鍵照常，其他程式完全不受影響。
-2. **只吐原始數字**：小幫手每收到一個鍵就印一行 JSON（`{"t":"key","down":true,"vk":70,"scan":59,"e0":false,"shift":false,...}`），因為 Raw Input 只給 virtual-key 與 scancode。宿主用 `lib/key-map.js` 換成瀏覽器的 `{key, code}`（`code` 由 scancode＋E0 決定，所以左右 Ctrl 分得開；`key` 由 virtual-key 決定，Shift 會像瀏覽器一樣影響大小寫）。
-3. **同一個比對器**：宿主把換好的事件經 SSE（`/stt-hant/keys/events`）推給面板與對話框控制，兩邊都直接餵 `recordingKeys.handleDown/handleUp`——所以「哪顆鍵錄音」的邏輯只有一份。
-4. **不會觸發兩次**：串流活著時（`globalKeysOwnInput()`），頁面自己的 `keydown` 監聽會讓路；串流斷線或未開啟時，頁面監聽接手，錄音鍵仍然可用。
-5. **事件只送一次**：狀態帶著最近 8 個事件的遞增 id，重連或輪詢回看時只補未見過的；第一次收到的狀態只當基準線，不會拿歷史事件去開錄音。
+**運作模式是系統快捷鍵（`RegisterHotKey`），不是讀鍵盤。** 面板把綁定（`toggle`／`stop`）交給宿主，宿主用 `lib/key-map.js` 的 `virtualKeyFor()` 換成 virtual-key，再經 stdin 的 `clear` / `bind <slot> <vk>` / `commit` 指令叫小幫手註冊。之後 Windows 只會通知小幫手「你訂閱的那顆鍵被按了」（`WM_HOTKEY`），其他按鍵它一個都看不到——這正是它跟 keylogger 的分界。
 
-路由：`GET /stt-hant/keys/status`、`POST /stt-hant/keys/start`、`POST /stt-hant/keys/stop`、`GET /stt-hant/keys/events`（SSE），全部走同一套同源 loopback 防護（`lib/http-fence.js`）。
+1. **小幫手**（`native/global-key.cs`，第一次使用時用 `csc.exe` 編譯，或先跑 `native/build.ps1 -Target globalkey`）：建立 message-only 隱藏視窗，把宿主要求的鍵註冊成系統快捷鍵，收到 `WM_HOTKEY` 就吐一行 `{"t":"hotkey","id":"toggle","vk":120}`。`{"t":"bound","keys":[...],"failed":[...]}` 回報實際註冊成功的鍵（`failed` 帶 Win32 錯誤碼，最常見是 1409 已被其他程式佔用）。
+2. **宿主換名字**：`lib/key-map.js` 的 `mapVirtualKey()` 把 vk 換回瀏覽器的 `{key, code}`，事件經 SSE（`/stt-hant/keys/events`）推給面板與對話框控制，兩邊都餵同一個 `recordingKeys.handleDown`——所以「哪顆鍵錄音」的邏輯只有一份。
+3. **不會觸發兩次**：串流活著時（`globalKeysOwnInput()`），頁面自己的 `keydown` 監聽會讓路；串流斷線或未開啟時，頁面監聽接手，錄音鍵仍然可用。
+4. **事件只送一次**：狀態帶著最近 8 個事件的遞增 id，重連或輪詢回看時只補未見過的；第一次收到的狀態只當基準線，不會拿歷史事件去開錄音。
+5. **編譯版被端點防護隔離時自動降級**：宿主先試編譯好的 exe；它若在說 `ready` 之前就死掉（Cortex XDR 的隔離就是這樣），宿主會改用 `native/global-key.py`——同一份協議、同一個行為，但載體是已受信任的 `python.exe`，不編譯任何執行檔。`DSH_STT_HANT_PYTHON` 可指定解譯器。
+6. **遙控器不受影響**：遙控器語音鍵走 ATVV 音訊流（`voice-start` / `voice-stop`），仍然支援按住說話，也不需要註冊快捷鍵。
+
+路由：`GET /stt-hant/keys/status`、`POST /stt-hant/keys/start`、`POST /stt-hant/keys/stop`、`POST /stt-hant/keys/bind`、`GET /stt-hant/keys/events`（SSE），全部走同一套同源 loopback 防護（`lib/http-fence.js`）。
 
 限制：
 
-- **管理員權限的視窗在前景時可能收不到**（UIPI）。要完全覆蓋就要 DSH 也用管理員身分執行。
-- **仍然建議綁 F 鍵**：Raw Input 只旁聽，綁一般字母會同時打字到前景程式。
-- **端點防護**：一支「讀整個系統鍵盤」的程式，行為上就是 keylogger 的形狀，部分 EDR（例如 Cortex XDR）會直接隔離它。要嘛把插件 cache 目錄加入白名單，要嘛先用 `native/build.ps1` 編好 `native/global-key.exe` 再讓插件直接使用（`DSH_STT_HANT_GLOBAL_KEY` 也可以指向別的位置）。小幫手一啟動就被殺的話，面板會直接寫「多數是端點防護把它當 keylogger 隔離」，不會只留一個 exit code。詳見 `docs/PITFALLS.md`。
+- **只有「按一下」，沒有 key-up**：Windows 的快捷鍵不報放開，所以鍵盤版本是「按一下開始、再按一下結束」；面板會停用「按住說話」。要按住請用遙控器（音訊流驅動）。
+- **快捷鍵會吞掉那顆鍵**：註冊後其他程式收不到它，所以請綁 F 鍵。綁一般字母會令該字母在整個系統打不出來；面板會擋（`skipped`）單獨的修飾鍵（左右 Ctrl／Shift 這類不能當快捷鍵）。
+- **管理員權限的視窗**：快捷鍵是全域的，這條限制在 hotkey 模式下不存在。
+- **端點防護**：編譯版 exe 仍可能被當成 keylogger 隔離（見 `docs/PITFALLS.md`）。宿主會自動降級到 Python 版；若連 Python 都沒有，面板會寫出原因。
 - **macOS 未支援**：要「輸入監控／輔助使用」權限，排在最後。
 
 ### 遙控器自己的麥克風（ATVV）

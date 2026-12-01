@@ -550,8 +550,14 @@ test('a global key from the host stream triggers the same recording path', async
     constructor(url) { this.url = url; this.closed = false; sources.push(this) }
     close() { this.closed = true }
   }
-  const fetchImpl = async (path) => {
+  const requests = []
+  const fetchImpl = async (path, init = {}) => {
     const url = String(path)
+    requests.push({
+      url,
+      method: init.method ?? 'GET',
+      body: init.body === undefined ? null : JSON.parse(String(init.body)),
+    })
     const body = url.includes('/stt-hant/keys/start')
       ? { ok: true, platform: 'win32', support: 'supported', running: true, starting: false, recent: [], seq: 0 }
       : {}
@@ -575,6 +581,11 @@ test('a global key from the host stream triggers the same recording path', async
   assert.equal(sources.length, 2, 'the panel subscribes to the remote-mic and global-key streams')
   const keyStream = sources.find((source) => source.url.includes('/keys/events'))
   assert.ok(keyStream, 'the global key stream is opened')
+  // Hotkey mode: Windows only reports the keys that were registered, so the
+  // panel must hand its bindings to the host instead of matching everything.
+  const bindCall = requests.find((entry) => entry.url.includes('/stt-hant/keys/bind'))
+  assert.ok(bindCall, 'the panel tells the host which keys to register')
+  assert.deepEqual(bindCall.body.keys, [{ slot: 'toggle', key: 'F9', code: 'F9' }])
   // Mounting the panel refreshes the catalog itself, so count from here.
   const baseline = speech.catalogCalls
 
