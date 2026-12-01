@@ -74,13 +74,32 @@
 
 行為邊界：
 
-- **視窗有焦點時生效**：按鍵監聽掛在 `window` 上，面板關著也能用；DSH 視窗沒有焦點時收不到。跨 App 需要輔助使用權限，目前未實作。
+- **視窗有焦點時生效**：按鍵監聽掛在 `window` 上，面板關著也能用；DSH 視窗沒有焦點時收不到。要跨 App 就打開下面「全域按鍵」（Windows 已支援）。
 - **綁定的鍵會被攔下來**：該鍵的 `keydown` 會 `preventDefault`，不會再傳給頁面其他部分。**綁一般字母或 Enter 會和打字衝突**，建議綁 F 鍵或遙控器專用鍵。
 - **打字時仍會觸發**：錄音鍵是使用者明確綁定的，所以在輸入框內也會觸發；這是和舊版「只在面板開著、輸入框內不觸發」不同的地方。請選不會打字的鍵。
 - **一顆鍵只屬於一個插槽**：同一個鍵綁到另一列（包括遙控器麥克風那一列）時，會自動從原本那列移除，避免「按一下同時開始又停止」或兩個麥克風同時錄。
 - **多媒體鍵可能收不到**：音量、播放、暫停這類鍵會被作業系統（macOS 媒體鍵處理、Windows 媒體鍵服務）先截走，網頁端永遠看不到；「最近收到的按鍵」沒有出現就是這個原因，改綁方向鍵／OK 鍵這類一般按鍵。
 - **綁定模式會自己收尾**：8 秒內沒按鍵、按 Esc、或在面板外點一下，都會取消綁定；可以綁組合鍵（會連修飾鍵一起記下、精確比對），也可以**單獨綁一顆修飾鍵**（遙控器的語音鍵就是右 Ctrl）——單獨的修飾鍵只比對 key＋code，所以左右 Ctrl 分得開。綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。
 - 「開始／停止」「停止（錄音中）」兩列最多各兩顆，遙控器麥克風那一列只有一顆；兩列不小心有同一個鍵時會提示，且以「開始／停止」優先。
+
+### 全域按鍵（Windows）
+
+錄音鍵預設只監聽 DSH 視窗的 `keydown`，所以視窗沒有焦點時按下去沒有反應。面板「② 錄音按鍵」卡有一個「DSH 沒焦點時也收得到（全域按鍵）」開關，打開後由宿主跑一支小幫手：
+
+1. **小幫手**（`native/global-key.cs`，第一次使用時用 `csc.exe` 編譯，或先跑 `native/build.ps1 -Target globalkey`）：建立一個 message-only 隱藏視窗，用 **Raw Input**（`RegisterRawInputDevices`，`RIDEV_INPUTSINK`）收整個系統的鍵盤事件。Raw Input 是**旁聽**：它不會攔住或改寫按鍵，所以打字、快捷鍵照常，其他程式完全不受影響。
+2. **只吐原始數字**：小幫手每收到一個鍵就印一行 JSON（`{"t":"key","down":true,"vk":70,"scan":59,"e0":false,"shift":false,...}`），因為 Raw Input 只給 virtual-key 與 scancode。宿主用 `lib/key-map.js` 換成瀏覽器的 `{key, code}`（`code` 由 scancode＋E0 決定，所以左右 Ctrl 分得開；`key` 由 virtual-key 決定，Shift 會像瀏覽器一樣影響大小寫）。
+3. **同一個比對器**：宿主把換好的事件經 SSE（`/stt-hant/keys/events`）推給面板與對話框控制，兩邊都直接餵 `recordingKeys.handleDown/handleUp`——所以「哪顆鍵錄音」的邏輯只有一份。
+4. **不會觸發兩次**：串流活著時（`globalKeysOwnInput()`），頁面自己的 `keydown` 監聽會讓路；串流斷線或未開啟時，頁面監聽接手，錄音鍵仍然可用。
+5. **事件只送一次**：狀態帶著最近 8 個事件的遞增 id，重連或輪詢回看時只補未見過的；第一次收到的狀態只當基準線，不會拿歷史事件去開錄音。
+
+路由：`GET /stt-hant/keys/status`、`POST /stt-hant/keys/start`、`POST /stt-hant/keys/stop`、`GET /stt-hant/keys/events`（SSE），全部走同一套同源 loopback 防護（`lib/http-fence.js`）。
+
+限制：
+
+- **管理員權限的視窗在前景時可能收不到**（UIPI）。要完全覆蓋就要 DSH 也用管理員身分執行。
+- **仍然建議綁 F 鍵**：Raw Input 只旁聽，綁一般字母會同時打字到前景程式。
+- **端點防護**：一支「讀整個系統鍵盤」的程式，行為上就是 keylogger 的形狀，部分 EDR（例如 Cortex XDR）會直接隔離它。要嘛把插件 cache 目錄加入白名單，要嘛先用 `native/build.ps1` 編好 `native/global-key.exe` 再讓插件直接使用（`DSH_STT_HANT_GLOBAL_KEY` 也可以指向別的位置）。小幫手一啟動就被殺的話，面板會直接寫「多數是端點防護把它當 keylogger 隔離」，不會只留一個 exit code。詳見 `docs/PITFALLS.md`。
+- **macOS 未支援**：要「輸入監控／輔助使用」權限，排在最後。
 
 ### 遙控器自己的麥克風（ATVV）
 

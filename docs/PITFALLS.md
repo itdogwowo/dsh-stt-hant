@@ -431,3 +431,30 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
    「上面／下面的某某卡」的文案，否則使用者照著找會找不到。
 5. **診斷收起來。** 最近收到的按鍵是「按鍵沒反應」時才看的，放在 `<details>` 裡，
    不要夾在主要流程中間。
+## 2026-12-01：全域按鍵小幫手被端點防護當成 keylogger
+
+**症狀**
+
+- 用 `csc.exe` 編好 `global-key.exe`，執行 `--version` 就被 Cortex XDR 隔離：
+  `Cortex XDR code C0400055`、`Prevention description: 检测到可疑可执行文件`、
+  `Quarantined: True`。同一個資料夾早前編的 `textin.exe` 反而照跑。
+
+**根因**
+
+- 一支「常駐、讀整個系統鍵盤」的程式，行為特徵就是 keylogger：註冊 Raw Input
+  （`RIDEV_INPUTSINK`）、隱藏視窗、長時間收鍵。EDR 用行為＋靜態特徵判它，不是看
+  有沒有惡意意圖。同樣是 `csc` 編出來的小幫手，只做剪貼簿注入的 `textin.exe`
+  不會被攔。
+
+**規則**
+
+1. **不要把「本機驗證通過」當成「功能可用」。** 這台機上全域按鍵小幫手根本執行不到，
+   所以只能驗到「編譯零錯誤 ＋ 宿主／路由／client 的單元測試」，實機收鍵要由使用者
+   在白名單之後自己驗。
+2. **提供 prebuild 路徑**：`native/build.ps1 -Target globalkey` 先編好
+   `native/global-key.exe`，插件會優先用它（`DSH_STT_HANT_GLOBAL_KEY` 可指向別處），
+   不需要宿主執行時編譯。
+3. **要嘛白名單、要嘛沒有**：Managed 機器上這功能取決於 IT 是否放行插件 cache 目錄；
+   沒有白名單就退回「視窗有焦點」模式，功能仍然完整可用，只是要切回 DSH。
+4. **文件要寫清楚這個取捨**，不要讓使用者以為是插件壞了（`docs/DETAIL.md` 的
+   「全域按鍵」一節有寫）。

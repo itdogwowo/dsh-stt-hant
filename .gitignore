@@ -15,3 +15,5 @@ native/atvv-capture.exe.old
 # Compiled native helper: build it from native/atvv-capture.cs with
 # native/build.ps1 rather than committing the binary.
 native/atvv-capture.exe
+native/textin.exe
+native/global-key.exe

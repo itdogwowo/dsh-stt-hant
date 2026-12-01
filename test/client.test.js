@@ -275,7 +275,7 @@ test('disposers returned by the registration effects are callable', () => {
  * localStorage, window listeners and a fake speech namespace.
  * @returns the plugin factory plus the listeners the page installed.
  */
-function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl } = {}) {
+function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource } = {}) {
   let record
   const listeners = new Map()
   const window = {
@@ -301,6 +301,7 @@ function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchIm
     navigator: { mediaDevices: { enumerateDevices: async () => [] } },
     performance: { now: () => Date.now() },
     fetch: fetchImpl,
+    EventSource,
     setTimeout: window.setTimeout,
     clearTimeout: window.clearTimeout,
     setInterval: window.setInterval,
@@ -537,6 +538,66 @@ test('while ATVV is connected the remote microphone’s key does not also record
   })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(speech.catalogCalls, 0, 'the remote’s own microphone owns the press')
+})
+
+test('a global key from the host stream triggers the same recording path', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([key]), 'dsh-stt-hant.global.keys': '1' }
+  const speech = createSpeech()
+  // The panel starts the helper and subscribes to its stream on mount.
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; this.closed = false; sources.push(this) }
+    close() { this.closed = true }
+  }
+  const fetchImpl = async (path) => {
+    const url = String(path)
+    const body = url.includes('/stt-hant/keys/start')
+      ? { ok: true, platform: 'win32', support: 'supported', running: true, starting: false, recent: [], seq: 0 }
+      : {}
+    return { ok: true, status: 200, json: async () => body }
+  }
+  const elements = []
+  const { plugin, listeners } = loadSandbox({
+    storage, speech, reactRecords: elements, reactEffects: true, fetchImpl, EventSource: FakeEventSource,
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  panel.component({ t: (key) => key })
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(sources.length, 2, 'the panel subscribes to the remote-mic and global-key streams')
+  const keyStream = sources.find((source) => source.url.includes('/keys/events'))
+  assert.ok(keyStream, 'the global key stream is opened')
+  // Mounting the panel refreshes the catalog itself, so count from here.
+  const baseline = speech.catalogCalls
+
+  // One key frame from the host, exactly as the helper reported it.
+  keyStream.onmessage({
+    data: JSON.stringify({
+      platform: 'win32', support: 'supported', running: true, recent: [{
+        id: 1, kind: 'key', down: true, repeat: false, key: 'F9', code: 'F9',
+        raw: { vk: 0x78, scan: 0x43, e0: false, shift: false, ctrl: false, alt: false, meta: false },
+      }], seq: 1,
+    }),
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, baseline + 1, 'the global key starts the shared microphone session')
+
+  // The page's own listener must stay out of the way: the helper already saw it.
+  const down = [...(listeners.get('keydown') ?? [])]
+  down[0]({
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, baseline + 1, 'the same press is not handled twice')
 })
 
 test('every stt- class the components use is defined in the stylesheet', () => {

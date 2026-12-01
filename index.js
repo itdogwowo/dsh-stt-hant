@@ -17,9 +17,10 @@ import { createHantProvider } from './lib/provider.js'
 import { selfRejection } from './lib/http-fence.js'
 import { createRemoteMicBridge, defaultCacheDir } from './lib/native-bridge.js'
 import { createTextinBridge } from './lib/textin-bridge.js'
+import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.14.0'
+export const HOST_VERSION = '0.15.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -473,6 +474,118 @@ export function registerInjectRoutes(scope, textin, warn) {
 }
 
 /**
+ * Register the global recording-key routes.
+ *
+ * The helper pushes one status object per key event, so the panel and the
+ * composer control can feed the very same binding matcher they already use for
+ * the in-window listener — the only difference is that these events arrive even
+ * when DSH has no focus.
+ *
+ * @param scope - context with `webServer` injected.
+ * @param keys - the global-key manager.
+ * @param warn - diagnostics sink.
+ */
+export function registerGlobalKeyRoutes(scope, keys, warn) {
+  const route = (kind, path, handler) => {
+    scope.effect(() => {
+      const dispose = scope.webServer.register({ kind, path, handler: guarded(warn, handler) })
+      return () => {
+        try {
+          dispose()
+        } catch { /* already disposed during unload */ }
+      }
+    }, `dsh-stt-hant: route ${path}`)
+  }
+
+  route('exact', '/stt-hant/keys/status', async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      sendJson(res, 405, { error: 'method not allowed' })
+      return
+    }
+    req.resume()
+    sendJson(res, 200, { ...keys.status(), hostVersion: HOST_VERSION })
+  })
+
+  route('exact', '/stt-hant/keys/start', async (req, res) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method not allowed' })
+      return
+    }
+    req.resume()
+    try {
+      await keys.start()
+      sendJson(res, 200, { ok: true, ...keys.status(), hostVersion: HOST_VERSION })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      warn(`[dsh-stt-hant] 全域按鍵啟動失敗：${message}`)
+      // The error goes last: the status carries its own `error` field and would
+      // otherwise overwrite the reason this request actually failed with.
+      sendJson(res, 502, { ...keys.status(), ok: false, error: message, hostVersion: HOST_VERSION })
+    }
+  })
+
+  route('exact', '/stt-hant/keys/stop', async (req, res) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method not allowed' })
+      return
+    }
+    req.resume()
+    await keys.stop()
+    sendJson(res, 200, { ok: true, ...keys.status(), hostVersion: HOST_VERSION })
+  })
+
+  // Server-sent events: one frame per key event. A global listener that only
+  // polled would add a visible delay to the first key of every utterance.
+  route('exact', '/stt-hant/keys/events', async (req, res) => {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'method not allowed' })
+      return
+    }
+    req.resume()
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    const push = () => {
+      try {
+        res.write(`data: ${JSON.stringify({ ...keys.status(), hostVersion: HOST_VERSION })}\n\n`)
+      } catch { /* client went away */ }
+    }
+    push()
+    const unsubscribe = typeof keys.subscribe === 'function' ? keys.subscribe(push) : () => {}
+    const keepAlive = setInterval(() => {
+      try { res.write(': ping\n\n') } catch { /* client went away */ }
+    }, 15_000)
+    keepAlive.unref?.()
+    let cleaned = false
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      clearInterval(keepAlive)
+      unsubscribe()
+    }
+    res.on('close', cleanup)
+    res.on('finish', cleanup)
+    // The route framework closes a response when its handler resolves, so the
+    // handler stays pending for the lifetime of the stream (same reason as the
+    // remote-mic stream: a GET request's own `close` fires immediately).
+    await new Promise((resolve) => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      res.on('close', finish)
+      res.on('finish', finish)
+    })
+  })
+}
+
+/**
  * Accept one client-side timing report and append it to a JSONL file. Kept
  * separate from the bridge so a slow UI can never block recognition.
  * @param scope - context with `webServer` injected.
@@ -809,6 +922,23 @@ export function apply(ctx, config) {
     } catch (error) {
       trace('inject routes failed', error)
       warn(`[dsh-stt-hant] 註冊注入路由失敗：${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    // Global recording keys: a Raw Input listener that sees the keyboard no
+    // matter which window has focus, so the same bindings work outside DSH.
+    // Windows only for now; macOS needs the Input Monitoring permission and is
+    // deliberately left unimplemented (the route answers with a clear error).
+    const globalKeys = createGlobalKeyBridge({
+      cacheDir,
+      log: (line) => warn(`[dsh-stt-hant] ${line}`),
+    })
+    scope.effect(() => () => { globalKeys.dispose() }, 'dsh-stt-hant: global key helper')
+    try {
+      registerGlobalKeyRoutes(scope, globalKeys, warn)
+      trace('global key routes registered')
+    } catch (error) {
+      trace('global key routes failed', error)
+      warn(`[dsh-stt-hant] 註冊全域按鍵路由失敗：${error instanceof Error ? error.message : String(error)}`)
     }
   })
 }

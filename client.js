@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.14.0'
+    const PLUGIN_VERSION = '0.15.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     const KEY_NAMES = {
@@ -45,6 +45,7 @@ window.__ModuleLoader__.load({
       recordMigrated: 'dsh-stt-hant.record.migrated',
       outputMode: 'dsh-stt-hant.output.mode',
       remoteMic: 'dsh-stt-hant.remoteMic',
+      globalKeys: 'dsh-stt-hant.global.keys',
     }
 
     /** The v0.1 single hold-to-talk key, migrated into the unified key set. */
@@ -205,6 +206,17 @@ window.__ModuleLoader__.load({
           key: `${modifierText(event)}${event.key === ' ' ? 'Space' : event.key}`,
           code: event.code || '—',
           matched,
+        }, ...this.recent].slice(0, 8)
+        this.notify()
+      },
+      /** Log a key the global helper saw but could not name, with its raw codes. */
+      rememberRaw(label) {
+        this.recent = [{
+          id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          at: new Date().toLocaleTimeString(),
+          key: label,
+          code: '—',
+          matched: false,
         }, ...this.recent].slice(0, 8)
         this.notify()
       },
@@ -804,6 +816,211 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // ── global recording keys ──
+    // The window listener only sees keys while DSH has focus. The host runs a
+    // Raw Input helper that reports every key the OS sees; these events are fed
+    // into the same matcher, and the window listener steps aside while the
+    // stream is live so one press never fires twice.
+    const globalKeysRuntime = {
+      enabled: store.read(STORAGE.globalKeys, '') === '1',
+      status: null,
+      error: null,
+      stream: null,
+      polling: false,
+      timer: 0,
+      refs: 0,
+      seenId: 0,
+      seeded: false,
+      started: null, // in-flight start promise, so a remount does not re-POST
+      listeners: new Set(),
+      snapshot() {
+        return {
+          enabled: this.enabled,
+          status: this.status,
+          error: this.error,
+          platform: this.status?.platform ?? null,
+          support: this.status?.support ?? null,
+        }
+      },
+    }
+
+    function notifyGlobalKeys() {
+      for (const listener of [...globalKeysRuntime.listeners]) {
+        try { listener() } catch { /* a component listener must not break the reader */ }
+      }
+    }
+
+    function subscribeGlobalKeys(listener) {
+      globalKeysRuntime.listeners.add(listener)
+      return () => { globalKeysRuntime.listeners.delete(listener) }
+    }
+
+    /** One synthetic event shaped like the page's own keydown/keyup. */
+    function globalKeyEvent(entry) {
+      const raw = entry.raw ?? {}
+      return {
+        key: entry.key,
+        code: entry.code,
+        ctrlKey: raw.ctrl === true,
+        altKey: raw.alt === true,
+        shiftKey: raw.shift === true,
+        metaKey: raw.meta === true,
+        repeat: entry.repeat === true,
+        target: null,
+        preventDefault() {},
+        stopPropagation() {},
+      }
+    }
+
+    /** Human-readable raw codes, for the diagnostics log. */
+    function globalRawLabel(raw) {
+      const vk = Number(raw?.vk ?? 0).toString(16)
+      const scan = Number(raw?.scan ?? 0).toString(16)
+      return `vk=0x${vk} scan=0x${scan}${raw?.e0 === true ? ' E0' : ''}`
+    }
+
+    /** Feed one global key event into the recording-key runtime. */
+    function dispatchGlobalKey(entry) {
+      if (entry === null || typeof entry !== 'object') return
+      if (entry.kind !== 'key') return
+      if (typeof entry.key !== 'string' || typeof entry.code !== 'string') {
+        // The host could not name this key. Showing the raw numbers is how the
+        // user finds out that the remote sends something unexpected.
+        recordingKeys.rememberRaw(globalRawLabel(entry.raw))
+        return
+      }
+      const event = globalKeyEvent(entry)
+      if (entry.down === true) recordingKeys.handleDown(event)
+      else recordingKeys.handleUp(event)
+    }
+
+    /**
+     * Cache one host status. The status carries the last few key events with
+     * increasing ids, so a reconnect (or a poll tick) delivers each event once
+     * instead of replaying the buffer.
+     */
+    function applyGlobalKeyStatus(status) {
+      const next = status ?? null
+      globalKeysRuntime.status = next
+      globalKeysRuntime.error = next?.error ?? globalKeysRuntime.error
+      if (next !== null && next.error === null) globalKeysRuntime.error = null
+      const recent = Array.isArray(next?.recent) ? next.recent : []
+      const newest = recent.reduce((max, entry) => Math.max(max, Number(entry.id) || 0), 0)
+      if (!globalKeysRuntime.seeded) {
+        // The panel can mount long after a key was pressed, so the buffer that
+        // is already there must not start a recording. It still marks the point
+        // events are delivered from, even when that buffer is empty — otherwise
+        // the first key after enabling would be swallowed as "history".
+        globalKeysRuntime.seeded = true
+        globalKeysRuntime.seenId = newest
+      } else if (newest > globalKeysRuntime.seenId) {
+        const fresh = recent
+          .filter((entry) => (Number(entry.id) || 0) > globalKeysRuntime.seenId)
+          .sort((left, right) => (Number(left.id) || 0) - (Number(right.id) || 0))
+        globalKeysRuntime.seenId = newest
+        for (const entry of fresh) dispatchGlobalKey(entry)
+      }
+      notifyGlobalKeys()
+    }
+
+    /** True while the host helper owns the keyboard, so the page must not. */
+    function globalKeysOwnInput() {
+      if (!globalKeysRuntime.enabled) return false
+      const status = globalKeysRuntime.status
+      if (status === null || status.running !== true) return false
+      return globalKeysRuntime.stream !== null || globalKeysRuntime.polling
+    }
+
+    function openGlobalKeyStream() {
+      if (typeof EventSource === 'undefined') return null
+      try {
+        const source = new EventSource('/stt-hant/keys/events')
+        source.onmessage = (event) => {
+          try {
+            applyGlobalKeyStatus(JSON.parse(event.data))
+          } catch { /* ignore malformed frame */ }
+        }
+        return source
+      } catch {
+        return null
+      }
+    }
+
+    /** Poll fallback for a browser without EventSource (key events need speed). */
+    async function globalKeyTick() {
+      if (!globalKeysRuntime.polling) return
+      try {
+        applyGlobalKeyStatus(await fetchJson('/stt-hant/keys/status'))
+      } catch { /* the host may still be loading; keep trying */ }
+      if (!globalKeysRuntime.polling) return
+      globalKeysRuntime.timer = window.setTimeout(globalKeyTick, 250)
+    }
+
+    function closeGlobalKeyStream() {
+      globalKeysRuntime.polling = false
+      window.clearTimeout(globalKeysRuntime.timer)
+      try { globalKeysRuntime.stream?.close() } catch { /* already closed */ }
+      globalKeysRuntime.stream = null
+      notifyGlobalKeys()
+    }
+
+    /** POST one key route and surface the host's own error message. */
+    async function postKeyRoute(path) {
+      const response = await fetch(path, { method: 'POST', credentials: 'same-origin', cache: 'no-store' })
+      let body = null
+      try { body = await response.json() } catch { /* no body */ }
+      if (!response.ok) throw new Error(body?.error ?? `HTTP ${response.status}`)
+      return body
+    }
+
+    /** Start the helper (once) and subscribe to its stream. */
+    function ensureGlobalKeys() {
+      if (!globalKeysRuntime.enabled) return Promise.resolve()
+      if (globalKeysRuntime.started !== null) return globalKeysRuntime.started
+      globalKeysRuntime.started = (async () => {
+        try {
+          applyGlobalKeyStatus(await postKeyRoute('/stt-hant/keys/start'))
+          globalKeysRuntime.error = null
+        } catch (error) {
+          globalKeysRuntime.error = errorText(error)
+          notifyGlobalKeys()
+          return
+        }
+        if (globalKeysRuntime.stream === null && !globalKeysRuntime.polling) {
+          globalKeysRuntime.stream = openGlobalKeyStream()
+          if (globalKeysRuntime.stream === null) {
+            globalKeysRuntime.polling = true
+            void globalKeyTick()
+          }
+          notifyGlobalKeys()
+        }
+      })().finally(() => { globalKeysRuntime.started = null })
+      return globalKeysRuntime.started
+    }
+
+    /** Turn the global listener on or off, persisting the choice. */
+    async function setGlobalKeysEnabled(enabled) {
+      globalKeysRuntime.enabled = enabled === true
+      store.write(STORAGE.globalKeys, globalKeysRuntime.enabled ? '1' : '')
+      notifyGlobalKeys()
+      if (!globalKeysRuntime.enabled) {
+        closeGlobalKeyStream()
+        await postKeyRoute('/stt-hant/keys/stop').catch(() => {})
+        return
+      }
+      await ensureGlobalKeys()
+    }
+
+    /** Reference-counted stream: the panel and the composer control both retain it. */
+    function retainGlobalKeys() {
+      globalKeysRuntime.refs += 1
+      if (globalKeysRuntime.refs === 1) void ensureGlobalKeys()
+      return () => {
+        globalKeysRuntime.refs = Math.max(0, globalKeysRuntime.refs - 1)
+        if (globalKeysRuntime.refs === 0) closeGlobalKeyStream()
+      }
+    }
+
     // ───────────────────── locale dictionaries ─────────────────────
     // `zh` is Traditional Chinese: this bundle exists for Traditional Chinese
     // users, so its own console copy is Traditional even when DSH runs zh-CN.
@@ -854,6 +1071,7 @@ window.__ModuleLoader__.load({
       'section.recorder': '麥克風與試錄',
       'output.title': '輸出',
       'output.hint': '辨識完的文字去哪裡：插入 DSH 對話草稿，或直接貼到你當時正在用的視窗。',
+      'output.globalDraftHint': '全域按鍵開著，但輸出是「插入 DSH 草稿」：你在其他視窗錄音時，文字仍然會進 DSH 草稿。想直接貼進正在用的視窗，把上面改成「貼到前景視窗」。',
       'recordingKeys.title': '錄音按鍵（麥克風）',
       'recordingKeys.hint': '這裡的按鍵用下面「測試錄音」選的麥克風錄音，放開就辨識並插入草稿。鍵盤和遙控器都通：遙控器的按鍵對系統來說就是鍵盤按鍵。',
       'recordingKeys.device': '收音設備：{device}',
@@ -873,6 +1091,13 @@ window.__ModuleLoader__.load({
       'recordingKeys.removeKey': '移除 {key}',
       'recordingKeys.modifier': '單獨一顆修飾鍵也綁得到（遙控器的語音鍵通常就是右 Ctrl）；綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。',
       'recordingKeys.remote': '遙控器只是另一把鍵盤：配對後它的按鍵會送到這個視窗。視窗要有焦點；媒體鍵可能被系統先截走。',
+      'globalKeys.toggle': 'DSH 沒焦點時也收得到（全域按鍵）',
+      'globalKeys.off': '全域按鍵：關',
+      'globalKeys.on': '全域按鍵：開',
+      'globalKeys.starting': '全域按鍵：啟動中…',
+      'globalKeys.error': '全域按鍵：錯誤',
+      'globalKeys.hint': '打開後，錄音鍵在整個系統都有效——你正在用記事本、瀏覽器、終端機都可以按。插件在背景聽鍵盤，但只是旁聽，不會攔住按鍵，打字照常。',
+      'globalKeys.limit': '限制：管理員權限的視窗在前景時可能收不到；綁字母仍然會同時打字，所以請綁 F 鍵或遙控器鍵。macOS 要「輸入監控」權限，暫時未支援。',
       'recordingKeys.recording': '錄音中…',
       'recordingKeys.transcribing': '辨識中…',
       'recordingKeys.error': '錯誤：{message}',
@@ -1096,6 +1321,7 @@ window.__ModuleLoader__.load({
       'section.recorder': 'Microphone and test recording',
       'output.title': 'Output',
       'output.hint': 'Where the finished text goes: into the DSH draft, or straight into the window you are using.',
+      'output.globalDraftHint': 'Global keys are on but the output is “insert into the DSH draft”: dictating from another window still fills the DSH draft. To type into the window you are actually using, switch the output above to “paste into the focused window”.',
       'recordingKeys.title': 'Recording keys (microphone)',
       'recordingKeys.hint': 'These keys record with the microphone chosen under “Test recording” below and insert the transcript on release. The keyboard and the remote both work: the remote’s buttons are ordinary keyboard events to the system.',
       'recordingKeys.device': 'Input device: {device}',
@@ -1115,6 +1341,13 @@ window.__ModuleLoader__.load({
       'recordingKeys.removeKey': 'Remove {key}',
       'recordingKeys.modifier': 'A lone modifier key can be bound too (the remote’s voice button is usually right Ctrl); bind the right-hand one, since the left-hand Ctrl/Shift collides with system shortcuts.',
       'recordingKeys.remote': 'The remote is just another keyboard: once paired, its buttons reach this window. The window must be focused; media keys may be consumed by the system first.',
+      'globalKeys.toggle': 'Work while DSH is not focused (global keys)',
+      'globalKeys.off': 'Global keys: off',
+      'globalKeys.on': 'Global keys: on',
+      'globalKeys.starting': 'Global keys: starting…',
+      'globalKeys.error': 'Global keys: error',
+      'globalKeys.hint': 'With this on the recording keys work system-wide — in Notepad, a browser, a terminal. The plugin listens in the background, only passively: it never swallows a key, so typing is unaffected.',
+      'globalKeys.limit': 'Limits: a window running as administrator may not be seen; a bound letter still types, so prefer F-keys or the remote button. macOS needs the Input Monitoring permission and is not supported yet.',
       'recordingKeys.recording': 'Recording…',
       'recordingKeys.transcribing': 'Transcribing…',
       'recordingKeys.error': 'Error: {message}',
@@ -2043,6 +2276,10 @@ window.__ModuleLoader__.load({
         sync()
         return unsubscribe
       }, [])
+      // Keep the global-key stream alive from the composer too: the recording
+      // keys must work while the user is in a conversation, not only while the
+      // console panel happens to be open.
+      useEffect(() => retainGlobalKeys(), [])
 
       const status = snapshot.status
       const phase = status?.phase ?? 'idle'
@@ -2540,6 +2777,16 @@ window.__ModuleLoader__.load({
         sync()
         return unsubscribe
       }, [])
+      // Global recording keys: the host helper sees the keyboard even when DSH
+      // has no focus, so the console has to show and own that state too.
+      const [globalState, setGlobalState] = useState(() => globalKeysRuntime.snapshot())
+      useEffect(() => {
+        const sync = () => setGlobalState(globalKeysRuntime.snapshot())
+        const unsubscribe = subscribeGlobalKeys(sync)
+        const release = retainGlobalKeys()
+        sync()
+        return () => { unsubscribe(); release() }
+      }, [])
       // Where finished transcripts go: the DSH draft or the focused window.
       const [outputState, setOutputState] = useState(() => outputMode.snapshot())
       useEffect(() => {
@@ -2562,6 +2809,9 @@ window.__ModuleLoader__.load({
         const onKeyDown = (event) => {
           if (event.repeat || recordingKeys.learning !== null) return
           if (isTypingTarget(event.target)) return
+          // While the host helper owns the keyboard this page would only log a
+          // duplicate of what the stream already reports.
+          if (globalKeysOwnInput()) return
           if (recordingKeys.match(event) === null) recordingKeys.remember(event, false)
         }
         document.addEventListener('keydown', onKeyDown, true)
@@ -3106,6 +3356,21 @@ window.__ModuleLoader__.load({
           )),
         )
 
+      // Global-key status in one line: the only question is "will my key work
+      // while I am in another app".
+      let globalKeyTone = 'muted'
+      let globalKeyText = say('globalKeys.off')
+      if (globalState.error) {
+        globalKeyTone = 'error'
+        globalKeyText = say('globalKeys.error')
+      } else if (globalState.enabled && globalState.status?.running === true) {
+        globalKeyTone = 'success'
+        globalKeyText = say('globalKeys.on')
+      } else if (globalState.enabled) {
+        globalKeyTone = 'warn'
+        globalKeyText = say('globalKeys.starting')
+      }
+
       const recordingKeysSection = h('section', {
         className: 'stt-card', ref: remoteCardRef, 'aria-labelledby': 'stt-hant-recording-keys',
       },
@@ -3145,6 +3410,25 @@ window.__ModuleLoader__.load({
         ),
         recordingKeyRow('stop'),
         h('p', { className: 'stt-note' }, say('recordingKeys.stopHint')),
+        // Global listener: the same bindings, but they also fire while another
+        // window has the focus. The host runs the native helper; this switch
+        // only owns the state and shows why it is not running.
+        h('div', { className: 'stt-subrow' },
+          h('label', { className: 'stt-toggle' },
+            h('input', {
+              type: 'checkbox',
+              checked: globalState.enabled,
+              onChange: (event) => { void setGlobalKeysEnabled(event.target.checked) },
+            }),
+            say('globalKeys.toggle'),
+          ),
+          h(StatusPill, { tone: globalKeyTone }, globalKeyText),
+        ),
+        h('p', { className: 'stt-note' }, say('globalKeys.hint')),
+        h('p', { className: 'stt-note' }, say('globalKeys.limit')),
+        globalState.error
+          ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.error)
+          : null,
         keysState.learning === 'toggle' || keysState.learning === 'stop'
           ? h('div', { className: 'stt-listening' }, say('recordingKeys.pressNow'))
           : null,
@@ -3244,6 +3528,12 @@ window.__ModuleLoader__.load({
         ),
         h('p', { className: 'stt-note' },
           say(outputState.mode === 'focused' ? 'recordingKeys.outputFocusedHint' : 'recordingKeys.outputDraftHint')),
+        // Global keys + draft output is a combination that silently does the
+        // wrong thing: you dictate from another window and the text lands in a
+        // draft you cannot see.
+        globalState.enabled && outputState.mode === 'draft'
+          ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('output.globalDraftHint'))
+          : null,
         h('label', { className: 'stt-toggle' },
           h('input', {
             type: 'checkbox',
@@ -3614,12 +3904,17 @@ window.__ModuleLoader__.load({
             // exactly like a keyboard key, so a remote binding is not a
             // prerequisite for recording from the microphone.
             const onDown = (event) => {
+              // The global helper already saw this press and delivered it over
+              // the event stream; handling it twice would start and stop the
+              // same recording in one keystroke.
+              if (globalKeysOwnInput()) return
               if (recordingKeys.handleDown(event)) {
                 event.preventDefault()
                 event.stopPropagation()
               }
             }
             const onUp = (event) => {
+              if (globalKeysOwnInput()) return
               if (recordingKeys.handleUp(event)) {
                 event.preventDefault()
                 event.stopPropagation()
