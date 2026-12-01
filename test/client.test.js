@@ -177,6 +177,22 @@ test('the console and composer render with the shared recording-key runtime', ()
     panelElements.some((element) => String(element.children.join('')).includes(zh['mic.default'])),
     'the recording-key card shows the current input device',
   )
+  assert.ok(
+    panelElements.some((element) => element.children.includes(zh['recordingKeys.output'])),
+    'the recording-key card offers the output target',
+  )
+  assert.ok(
+    panelElements.some((element) => element.children.includes(zh['recordingKeys.outputDraft'])),
+    'the output target lists the draft',
+  )
+  assert.ok(
+    panelElements.some((element) => element.children.includes(zh['recordingKeys.outputFocused'])),
+    'the output target lists the focused window',
+  )
+  assert.ok(
+    panelElements.some((element) => element.children.includes(zh['recordingKeys.injectTest'])),
+    'the recorder card offers the injection test',
+  )
 
   // Re-run the composer with its own recorder: the control must report the
   // device and the key in its tooltip instead of a remote binding state.

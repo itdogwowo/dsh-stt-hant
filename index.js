@@ -16,9 +16,10 @@ import { createConvertSettings } from './lib/convert-settings.js'
 import { createHantProvider } from './lib/provider.js'
 import { selfRejection } from './lib/http-fence.js'
 import { createRemoteMicBridge, defaultCacheDir } from './lib/native-bridge.js'
+import { createTextinBridge } from './lib/textin-bridge.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.13.0'
+export const HOST_VERSION = '0.14.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -419,6 +420,59 @@ export function registerRemoteMicRoutes(scope, bridge, warn, model, recognize, t
 }
 
 /**
+ * Type one finished transcript into the focused window.
+ *
+ * GET answers the helper's status (platform support, compiled helper, last
+ * result) so the console can explain itself; POST injects. The request fence
+ * from `guarded` keeps this loopback-only: a page from another origin cannot
+ * make the plugin type into the user's applications.
+ *
+ * @param scope - context with `webServer` injected.
+ * @param textin - the injection manager from lib/textin-bridge.js.
+ * @param warn - diagnostics sink.
+ */
+export function registerInjectRoutes(scope, textin, warn) {
+  scope.effect(() => {
+    const dispose = scope.webServer.register({
+      kind: 'exact',
+      path: '/stt-hant/inject',
+      handler: guarded(warn, async (req, res) => {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          req.resume()
+          sendJson(res, 200, { ...textin.status(), hostVersion: HOST_VERSION })
+          return
+        }
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { error: 'method not allowed' })
+          return
+        }
+        const body = await readJsonBody(req, 64 * 1024)
+        const text = typeof body.text === 'string' ? body.text : ''
+        if (text.trim() === '') {
+          sendJson(res, 400, { error: 'text is required' })
+          return
+        }
+        const mode = body.mode === 'paste' || body.mode === 'type' ? body.mode : 'auto'
+        const restoreDelayMs = Number.isFinite(body.restoreDelayMs) ? body.restoreDelayMs : 250
+        try {
+          const result = await textin.inject(text, { mode, restoreDelayMs })
+          sendJson(res, 200, { ...result, ...textin.status() })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          warn(`[dsh-stt-hant] 文字注入失敗：${message}`)
+          sendJson(res, 502, { ok: false, error: message, ...textin.status() })
+        }
+      }),
+    })
+    return () => {
+      try {
+        dispose()
+      } catch { /* already disposed */ }
+    }
+  }, 'dsh-stt-hant: inject route')
+}
+
+/**
  * Accept one client-side timing report and append it to a JSONL file. Kept
  * separate from the bridge so a slow UI can never block recognition.
  * @param scope - context with `webServer` injected.
@@ -738,6 +792,23 @@ export function apply(ctx, config) {
     } catch (error) {
       trace('convert routes failed', error)
       warn(`[dsh-stt-hant] 註冊轉換路由失敗：${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    // Text injection: one short-lived native helper per utterance, so a finished
+    // transcript can land in the window the user is actually looking at.
+    // Windows only for now; macOS needs the Accessibility permission and is
+    // deliberately left unimplemented (the route answers with a clear error).
+    const textin = createTextinBridge({
+      cacheDir,
+      log: (line) => warn(`[dsh-stt-hant] ${line}`),
+    })
+    scope.effect(() => () => { textin.dispose() }, 'dsh-stt-hant: text injection helper')
+    try {
+      registerInjectRoutes(scope, textin, warn)
+      trace('inject routes registered')
+    } catch (error) {
+      trace('inject routes failed', error)
+      warn(`[dsh-stt-hant] 註冊注入路由失敗：${error instanceof Error ? error.message : String(error)}`)
     }
   })
 }

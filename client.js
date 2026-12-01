@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.13.0'
+    const PLUGIN_VERSION = '0.14.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     const KEY_NAMES = {
@@ -42,6 +42,7 @@ window.__ModuleLoader__.load({
       recordHold: 'dsh-stt-hant.remote.hold',
       recordCopy: 'dsh-stt-hant.record.copy',
       recordMigrated: 'dsh-stt-hant.record.migrated',
+      outputMode: 'dsh-stt-hant.output.mode',
       remoteMic: 'dsh-stt-hant.remoteMic',
     }
 
@@ -304,7 +305,10 @@ window.__ModuleLoader__.load({
           if (token !== this.token) return
           const converted = cleanTranscript(await convertTranscriptText(transcript.text))
           if (converted === '') throw new Error('沒有辨識到文字')
-          if (recordingKeys.copyMode) await navigator.clipboard.writeText(converted)
+          // `focused` wins over the copy toggle: it is the whole point of that
+          // mode, and copying instead would look like the injection failed.
+          if (outputMode.mode === 'focused') await injectIntoFocusedApp(converted)
+          else if (recordingKeys.copyMode) await navigator.clipboard.writeText(converted)
           else insertQuickText(converted)
           this.setPhase('feedback')
           this.timer = window.setTimeout(() => {
@@ -361,6 +365,47 @@ window.__ModuleLoader__.load({
         try { const span = insertion.captureInsertion(); if (insertion.insertText(text, span)) return } catch { /* ignore */ }
       }
       void navigator.clipboard.writeText(text).catch(() => {})
+    }
+
+    /**
+     * Where a finished transcript goes. `draft` inserts into the DSH composer;
+     * `focused` asks the host to type it into whatever window has the focus, so
+     * the same recording key works in an editor, a chat box, or a terminal.
+     */
+    const outputMode = {
+      mode: store.read(STORAGE.outputMode, '') === 'focused' ? 'focused' : 'draft',
+      listeners: new Set(),
+      snapshot() { return { mode: this.mode } },
+      notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
+      subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
+      set(mode) {
+        this.mode = mode === 'focused' ? 'focused' : 'draft'
+        store.write(STORAGE.outputMode, this.mode === 'focused' ? 'focused' : '')
+        this.notify()
+      },
+    }
+
+    /**
+     * Type one finished transcript into the focused window through the host.
+     * The host owns the native helper: this call only says what to type.
+     * @param {string} text - the converted transcript.
+     * @returns {Promise<object>} the host's report.
+     */
+    async function injectIntoFocusedApp(text) {
+      if (typeof text !== 'string' || text.trim() === '') throw new Error('沒有可注入的文字')
+      const response = await fetch('/stt-hant/inject', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text, mode: 'auto' }),
+      })
+      let payload = null
+      try { payload = await response.json() } catch { /* keep null */ }
+      if (!response.ok || payload?.ok !== true) {
+        throw new Error(payload?.error ?? `HTTP ${response.status}`)
+      }
+      return payload
     }
 
     /** A React hook for the composer: the audio input device the keys will use. */
@@ -717,6 +762,17 @@ window.__ModuleLoader__.load({
       'recordingKeys.transcribing': '辨識中…',
       'recordingKeys.error': '錯誤：{message}',
       'recordingKeys.copy': '辨識後複製到剪貼簿（不插入草稿）',
+      'recordingKeys.output': '輸出',
+      'recordingKeys.outputDraft': '插入 DSH 草稿',
+      'recordingKeys.outputFocused': '貼到前景視窗',
+      'recordingKeys.outputDraftHint': '預設：辨識結果插入對話框的草稿。',
+      'recordingKeys.outputFocusedHint': '貼到你當時正在用的視窗（記事本、瀏覽器、終端機都行）；視窗要有焦點，貼上期間不要切走。',
+      'recordingKeys.injectTest': '測試注入（3 秒倒數）',
+      'recordingKeys.injectCountdown': '{seconds} 秒後貼到前景視窗，現在切過去…',
+      'recordingKeys.injected': '已貼到前景視窗',
+      'recordingKeys.injectFailed': '注入失敗：',
+      'recordingKeys.injectEmpty': '先用「測試錄音」錄一段，才有文字可以注入。',
+      'recordingKeys.injectHint': '測試注入不會經過錄音鍵：它把上面「繁體結果」的文字貼到前景視窗，用來確認原生小幫手在你的電腦上能運作。',
 
       'provider.local': '本機',
       'provider.cloud': '雲端',
@@ -930,6 +986,17 @@ window.__ModuleLoader__.load({
       'recordingKeys.transcribing': 'Transcribing…',
       'recordingKeys.error': 'Error: {message}',
       'recordingKeys.copy': 'Copy the transcript instead of inserting it',
+      'recordingKeys.output': 'Output',
+      'recordingKeys.outputDraft': 'Insert into the DSH draft',
+      'recordingKeys.outputFocused': 'Type into the focused window',
+      'recordingKeys.outputDraftHint': 'Default: the transcript is inserted into the composer draft.',
+      'recordingKeys.outputFocusedHint': 'Types into whichever window you are using (editor, browser, terminal); that window needs the focus and must stay in front while the text is typed.',
+      'recordingKeys.injectTest': 'Test injection (3 s countdown)',
+      'recordingKeys.injectCountdown': 'Typing into the focused window in {seconds}s — switch now…',
+      'recordingKeys.injected': 'Typed into the focused window',
+      'recordingKeys.injectFailed': 'Injection failed: ',
+      'recordingKeys.injectEmpty': 'Record something with “Test recording” first; there is no text to inject yet.',
+      'recordingKeys.injectHint': 'Test injection bypasses the recording keys: it types the result above into the focused window, which proves the native helper works on this machine.',
 
       'provider.local': 'On this machine',
       'provider.cloud': 'Cloud',
@@ -1963,6 +2030,12 @@ window.__ModuleLoader__.load({
       const [timing, setTiming] = useState(null)
       const [copied, setCopied] = useState('')
       const [audioUrl, setAudioUrl] = useState('')
+      // Test injection: a short countdown so the user can switch to the window
+      // the text should land in before anything is typed.
+      const [injectCountdown, setInjectCountdown] = useState(0)
+      const [injectNotice, setInjectNotice] = useState('')
+      const injectTimer = useRef(0)
+      useEffect(() => () => { window.clearInterval(injectTimer.current) }, [])
       // Remote microphone: shared plugin-wide runtime (see the module-level
       // remoteMicRuntime above); the panel only subscribes and renders it.
       const [remoteMic, setRemoteMicState] = useState(remoteMicRuntime.status)
@@ -2243,6 +2316,14 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const sync = () => setMicState(micSession.snapshot())
         const unsubscribe = micSession.subscribe(sync)
+        sync()
+        return unsubscribe
+      }, [])
+      // Where finished transcripts go: the DSH draft or the focused window.
+      const [outputState, setOutputState] = useState(() => outputMode.snapshot())
+      useEffect(() => {
+        const sync = () => setOutputState(outputMode.snapshot())
+        const unsubscribe = outputMode.subscribe(sync)
         sync()
         return unsubscribe
       }, [])
@@ -2813,10 +2894,26 @@ window.__ModuleLoader__.load({
         ),
         recordingKeyLog,
         h('p', { className: 'stt-note' }, say('recordingKeys.remote')),
+        // Output target: the same keys can feed the DSH draft or any window.
+        h('div', { className: 'stt-row' },
+          h('span', { className: 'stt-note', style: { minWidth: 88 } }, say('recordingKeys.output')),
+          h('select', {
+            className: 'stt-select stt-grow',
+            value: outputState.mode,
+            onChange: (event) => { outputMode.set(event.target.value) },
+            'aria-label': say('recordingKeys.output'),
+          },
+            h('option', { value: 'draft' }, say('recordingKeys.outputDraft')),
+            h('option', { value: 'focused' }, say('recordingKeys.outputFocused')),
+          ),
+        ),
+        h('p', { className: 'stt-note' },
+          say(outputState.mode === 'focused' ? 'recordingKeys.outputFocusedHint' : 'recordingKeys.outputDraftHint')),
         h('label', { className: 'stt-toggle' },
           h('input', {
             type: 'checkbox',
             checked: keysState.copyMode,
+            disabled: outputState.mode === 'focused',
             onChange: (event) => { recordingKeys.setCopyMode(event.target.checked) },
           }),
           say('recordingKeys.copy'),
@@ -2848,6 +2945,38 @@ window.__ModuleLoader__.load({
 
       const knownDevice = deviceId === '' || devices.some((device) => device.deviceId === deviceId)
       const bridgeDevice = devices.find((device) => /blackhole/i.test(device.label || ''))
+      /**
+       * Inject the recorder's text into the focused window after a countdown,
+       * so the target window can be brought forward first. This is the safe way
+       * to prove the native helper works before trusting the recording keys
+       * with it: nothing is typed until the countdown reaches zero.
+       */
+      const startInjectTest = useCallback(() => {
+        const text = (hantText || rawText || '').trim()
+        if (text === '') {
+          setInjectNotice(say('recordingKeys.injectEmpty'))
+          return
+        }
+        if (injectCountdown > 0) return
+        setInjectNotice('')
+        let remaining = 3
+        setInjectCountdown(remaining)
+        window.clearInterval(injectTimer.current)
+        injectTimer.current = window.setInterval(() => {
+          remaining -= 1
+          if (remaining > 0) {
+            setInjectCountdown(remaining)
+            return
+          }
+          window.clearInterval(injectTimer.current)
+          injectTimer.current = 0
+          setInjectCountdown(0)
+          void injectIntoFocusedApp(text)
+            .then(() => { setInjectNotice(say('recordingKeys.injected')) })
+            .catch((error) => { setInjectNotice(`${say('recordingKeys.injectFailed')}${errorText(error)}`) })
+        }, 1000)
+      }, [hantText, rawText, injectCountdown, say])
+
       const recorderSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-recorder' },
         h('div', { className: 'stt-card-head' },
           h('h2', { className: 'stt-card-title', id: 'stt-hant-recorder' }, say('section.recorder')),
@@ -2935,6 +3064,20 @@ window.__ModuleLoader__.load({
               infer: Math.round(timing.timings.infer ?? 0),
             }))
           : null,
+        // Prove the native injection helper without trusting the recording
+        // keys yet: count down, switch windows, then the text is typed there.
+        h('div', { className: 'stt-row' },
+          h('button', {
+            type: 'button', className: 'stt-btn',
+            disabled: injectCountdown > 0 || !(hantText || rawText),
+            onClick: () => { startInjectTest() },
+          }, say('recordingKeys.injectTest')),
+          injectCountdown > 0
+            ? h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.injectCountdown', { seconds: injectCountdown }))
+            : null,
+          injectNotice ? h('span', { className: 'stt-note' }, injectNotice) : null,
+        ),
+        h('p', { className: 'stt-note' }, say('recordingKeys.injectHint')),
       )
 
       // ── remote binding card ──
