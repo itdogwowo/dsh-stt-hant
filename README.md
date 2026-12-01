@@ -43,6 +43,9 @@ and it works in three situations without any remote at all:
    that microphone, transcribe, convert to Traditional Chinese and insert the
    result into the draft (or type it into the focused window, or copy it). Push
    to talk is available, and the bindings live in the page's localStorage.
+   **Each microphone keeps its own recording key**: the keys in this card belong
+   to the system microphone, and the "Remote microphone (ATVV)" card below has its
+   own row for the remote's microphone. A key belongs to exactly one of them.
 2. **Built-in voice input.** Pick `SenseVoice（繁體）` in DSH's voice input
    settings (設定 → 語音輸入 → 識別服務), or use the console's "Recognizers"
    card, which writes the same DSH setting. The composer's own microphone button
@@ -86,7 +89,12 @@ list. The plugin therefore ships a small native helper per platform:
   binding is not needed for the system-microphone recording keys.
 - The sidebar console gets a "Remote microphone (ATVV)" card: enable once, hold
   the remote voice key, speak, release — the new utterance is transcribed
-  automatically with the selected recognizer.
+  automatically with the selected recognizer. That card carries the remote
+  microphone's **own recording key**: while ATVV is connected the plugin treats
+  the bound key as the remote's voice button and does not also start the system
+  microphone, so one press never records (and inserts) the same words twice. With
+  ATVV off or unavailable the key falls back to the microphone chosen in the
+  console, so it keeps working.
 - A compact control in the composer shows the current input device and recording
   key, keeps the remote-mic pipeline alive while you are in a conversation, and
   inserts the finished transcript into the draft (falling back to the clipboard

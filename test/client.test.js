@@ -31,8 +31,11 @@ function loadRecord() {
  *   When given, every host element the components create is appended, so a test
  *   can assert on rendered text and attributes.
  */
-function createReact(records) {
+function createReact(records, options = {}) {
   const noop = () => undefined
+  // Effects are noops by default: the smoke tests only need the render pass.
+  // A test that needs the polling runtime can ask for them to run once.
+  const cleanups = []
   const React = {
     Fragment: Symbol('Fragment'),
     Component: class Component { constructor(props) { this.props = props } },
@@ -44,11 +47,12 @@ function createReact(records) {
       return null
     },
     useCallback: (fn) => fn,
-    useEffect: noop,
+    useEffect: options.effects ? (fn) => { cleanups.push(fn()) } : noop,
     useRef: () => ({ current: undefined }),
     useState: (value) => [typeof value === 'function' ? value() : value, noop],
     useMemo: (fn) => fn(),
   }
+  React.cleanups = cleanups
   return React
 }
 
@@ -271,7 +275,7 @@ test('disposers returned by the registration effects are callable', () => {
  * localStorage, window listeners and a fake speech namespace.
  * @returns the plugin factory plus the listeners the page installed.
  */
-function loadSandbox({ storage = {}, speech, reactRecords } = {}) {
+function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl } = {}) {
   let record
   const listeners = new Map()
   const window = {
@@ -296,6 +300,7 @@ function loadSandbox({ storage = {}, speech, reactRecords } = {}) {
     document: { visibilityState: 'visible', hidden: false, addEventListener: () => {}, removeEventListener: () => {} },
     navigator: { mediaDevices: { enumerateDevices: async () => [] } },
     performance: { now: () => Date.now() },
+    fetch: fetchImpl,
     setTimeout: window.setTimeout,
     clearTimeout: window.clearTimeout,
     setInterval: window.setInterval,
@@ -308,7 +313,7 @@ function loadSandbox({ storage = {}, speech, reactRecords } = {}) {
   vm.runInContext(source, sandbox, { filename: 'client.js' })
   assert.ok(record, 'the bundle calls window.__ModuleLoader__.load')
   const plugin = record.factory((name) => {
-    if (name === 'react') return createReact(reactRecords)
+    if (name === 'react') return createReact(reactRecords, { effects: reactEffects === true })
     throw new Error(`unexpected require: ${name}`)
   })
   return { record, plugin, listeners, storage }
@@ -436,6 +441,102 @@ test('a keyboard key and the remote button can both trigger the same action', as
   down[0](press('Control', 'ControlRight', { ctrlKey: true }))
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(speech.catalogCalls, 2, 'the remote binding is recognised too')
+})
+
+test('the remote microphone carries its own recording key, separate from the microphone keys', () => {
+  const rightCtrl = { key: 'Control', code: 'ControlRight', ctrl: true, alt: false, shift: false, meta: false, label: '⌃Control · ControlRight' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify(rightCtrl) }
+  const speech = createSpeech()
+  const elements = []
+  const { plugin, listeners } = loadSandbox({ storage, speech, reactRecords: elements })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+
+  const zh = state.dictionaries['stt-hant'].zh
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  panel.component({ t: (key) => key })
+  // The remote microphone's card renders its own key row, below the shared one.
+  const labelIndex = elements.findIndex((element) => element.children.includes(zh['remoteMic.key']))
+  assert.ok(labelIndex >= 0, 'the remote microphone card has a recording-key row')
+  const bindButton = elements.slice(labelIndex).find(
+    (element) => element.type === 'button' && element.children.includes(zh['remote.bind']),
+  )
+  assert.ok(bindButton, 'that row can bind a key')
+  bindButton.props.onClick()
+
+  const down = [...(listeners.get('keydown') ?? [])]
+  assert.equal(down.length, 1)
+  down[0]({
+    key: 'Control', code: 'ControlRight', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  const stored = JSON.parse(storage['dsh-stt-hant.remote.voice'])
+  assert.equal(stored.length, 1, 'the remote key is stored in its own slot')
+  assert.equal(stored[0].code, 'ControlRight', 'the remote’s own button is the key')
+  // One key serves one slot, so the microphone keys no longer claim it.
+  assert.equal(storage['dsh-stt-hant.remote.start'], undefined, 'the microphone slot drops the key')
+})
+
+test('the remote microphone’s key falls back to the selected microphone while ATVV is off', async () => {
+  const rightCtrl = { key: 'Control', code: 'ControlRight', ctrl: true, alt: false, shift: false, meta: false, label: '⌃Control · ControlRight' }
+  const storage = { 'dsh-stt-hant.remote.voice': JSON.stringify([rightCtrl]) }
+  const speech = createSpeech()
+  const { plugin, listeners } = loadSandbox({ storage, speech })
+  const { ctx } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+
+  const down = [...(listeners.get('keydown') ?? [])]
+  down[0]({
+    key: 'Control', code: 'ControlRight', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, 1, 'without ATVV the key records with the selected microphone')
+})
+
+test('while ATVV is connected the remote microphone’s key does not also record the system microphone', async () => {
+  const rightCtrl = { key: 'Control', code: 'ControlRight', ctrl: true, alt: false, shift: false, meta: false, label: '⌃Control · ControlRight' }
+  const storage = { 'dsh-stt-hant.remote.voice': JSON.stringify([rightCtrl]) }
+  const speech = createSpeech()
+  const fetchImpl = async (path) => {
+    const body = String(path).includes('/stt-hant/remote-mic/status')
+      ? { support: 'supported', enabled: true, phase: 'ready', device: 'RC003', seq: 1 }
+      : {}
+    return { ok: true, status: 200, json: async () => body }
+  }
+  const { plugin, listeners } = loadSandbox({ storage, speech, reactEffects: true, fetchImpl })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  // Mounting the composer control starts the shared host-status runtime, which
+  // is what tells the key routing that the remote microphone is connected.
+  const composer = state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  assert.ok(composer, 'registers the composer control')
+  composer.component({ t: (key) => key, inputActions: { captureInsertion: () => null, insertText: () => true } })
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const down = [...(listeners.get('keydown') ?? [])]
+  down[0]({
+    key: 'Control', code: 'ControlRight', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, 0, 'the remote’s own microphone owns the press')
 })
 
 test('every stt- class the components use is defined in the stylesheet', () => {

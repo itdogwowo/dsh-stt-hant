@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
       recordToggle: 'dsh-stt-hant.remote.start',
       recordStop: 'dsh-stt-hant.remote.stop',
       recordHold: 'dsh-stt-hant.remote.hold',
+      recordRemote: 'dsh-stt-hant.remote.voice',
       recordCopy: 'dsh-stt-hant.record.copy',
       recordMigrated: 'dsh-stt-hant.record.migrated',
       outputMode: 'dsh-stt-hant.output.mode',
@@ -54,6 +55,31 @@ window.__ModuleLoader__.load({
 
     /** How many keys one action may listen to: the keyboard one and the remote one. */
     const MAX_BINDINGS = 2
+
+    /**
+     * The remote microphone's own trigger is the one voice button the remote has,
+     * so its slot holds a single key.
+     */
+    const MAX_REMOTE_BINDINGS = 1
+
+    /** Which storage key backs each binding slot. */
+    const SLOT_STORAGE = {
+      toggle: STORAGE.recordToggle,
+      stop: STORAGE.recordStop,
+      remote: STORAGE.recordRemote,
+    }
+
+    /** Cap for one slot; the remote microphone has a single button to learn. */
+    function slotCap(which) {
+      return which === 'remote' ? MAX_REMOTE_BINDINGS : MAX_BINDINGS
+    }
+
+    /** Row label for each binding slot, rendered by the panel. */
+    const SLOT_LABELS = {
+      toggle: 'recordingKeys.toggle',
+      stop: 'recordingKeys.stop',
+      remote: 'remoteMic.key',
+    }
 
     const store = {
       read(key, fallback) {
@@ -110,9 +136,12 @@ window.__ModuleLoader__.load({
     const recordingKeys = {
       toggle: normalizeBindings(store.read(STORAGE.recordToggle, '')),
       stop: normalizeBindings(store.read(STORAGE.recordStop, '')),
+      // The remote's own voice button, owned by the ATVV card: it is the only
+      // key that can mean "record from the remote's microphone".
+      remote: normalizeBindings(store.read(STORAGE.recordRemote, '')).slice(0, MAX_REMOTE_BINDINGS),
       hold: store.read(STORAGE.recordHold, '') === '1',
       copyMode: store.read(STORAGE.recordCopy, store.read(LEGACY_HOTKEY_COPY, '') === '1' ? '1' : '') === '1',
-      learning: null, // 'toggle' | 'stop' | null
+      learning: null, // 'toggle' | 'stop' | 'remote' | null
       holdKey: null,
       recent: [],
       listeners: new Set(),
@@ -120,6 +149,7 @@ window.__ModuleLoader__.load({
         return {
           toggle: this.toggle,
           stop: this.stop,
+          remote: this.remote,
           hold: this.hold,
           copyMode: this.copyMode,
           learning: this.learning,
@@ -130,10 +160,10 @@ window.__ModuleLoader__.load({
       },
       notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
       subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
-      /** Write one action's list to its storage slot ('' when empty). */
+      /** Write one slot's list to its storage key ('' when empty). */
       persist(which) {
         const list = this[which]
-        store.write(which === 'toggle' ? STORAGE.recordToggle : STORAGE.recordStop, list.length === 0 ? '' : JSON.stringify(list))
+        store.write(SLOT_STORAGE[which], list.length === 0 ? '' : JSON.stringify(list))
       },
       save(which, list) {
         this[which] = list
@@ -142,7 +172,7 @@ window.__ModuleLoader__.load({
       },
       add(which, binding) {
         const kept = this[which].filter((existing) => !sameBinding(existing, binding))
-        this.save(which, [...kept, binding].slice(-MAX_BINDINGS))
+        this.save(which, [...kept, binding].slice(-slotCap(which)))
       },
       remove(which, index) {
         this.save(which, this[which].filter((_, position) => position !== index))
@@ -161,6 +191,9 @@ window.__ModuleLoader__.load({
       learn(which) { this.learning = which; this.notify() },
       cancelLearning() { this.learning = null; this.notify() },
       match(event) {
+        // The remote's own button is the most specific claim: it names one
+        // microphone, while the other two slots only name an action.
+        if (this.remote.some((binding) => matchesBinding(binding, event))) return 'remote'
         if (this.toggle.some((binding) => matchesBinding(binding, event))) return 'toggle'
         if (this.stop.some((binding) => matchesBinding(binding, event))) return 'stop'
         return null
@@ -182,15 +215,19 @@ window.__ModuleLoader__.load({
         const which = this.learning
         if (which === null) return false
         const descriptor = describeBinding(event)
-        // A key can only serve one action: drop it from the other action's list.
-        const other = which === 'toggle' ? 'stop' : 'toggle'
-        const keptOther = this[other].filter((binding) => !sameBinding(binding, descriptor))
-        if (keptOther.length !== this[other].length) {
-          this[other] = keptOther
-          this.persist(other)
+        // A key can only serve one slot: drop it from every other list, so the
+        // remote's own button cannot also start a recording with the system
+        // microphone (and vice versa).
+        for (const other of Object.keys(SLOT_STORAGE)) {
+          if (other === which) continue
+          const keptOther = this[other].filter((binding) => !sameBinding(binding, descriptor))
+          if (keptOther.length !== this[other].length) {
+            this[other] = keptOther
+            this.persist(other)
+          }
         }
         const kept = this[which].filter((binding) => !sameBinding(binding, descriptor))
-        this[which] = [...kept, descriptor].slice(-MAX_BINDINGS)
+        this[which] = [...kept, descriptor].slice(-slotCap(which))
         this.persist(which)
         this.learning = null
         this.notify()
@@ -210,7 +247,13 @@ window.__ModuleLoader__.load({
         const matched = this.match(event)
         if (matched === null) return false
         this.remember(event, true)
-        if (matched === 'toggle') {
+        // The remote microphone is started by the remote's own button over
+        // Bluetooth, so when the helper is connected this press already reaches
+        // it: starting the system microphone as well would record the same words
+        // twice. When the helper is not connected the key still has to do
+        // something useful, so it falls back to the selected microphone below.
+        if (matched === 'remote' && remoteMicOwnsKey()) return true
+        if (matched === 'toggle' || matched === 'remote') {
           if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
             void micSession.stop()
           } else if (micSession.phase === 'idle' || micSession.phase === 'feedback' || micSession.phase === 'error') {
@@ -571,6 +614,21 @@ window.__ModuleLoader__.load({
       return () => { remoteMicRuntime.listeners.delete(listener) }
     }
 
+    /**
+     * True when the ATVV helper is connected and will receive the remote's own
+     * button press over Bluetooth. Anything less (disabled, still starting, or
+     * failed) leaves the remote's bound key on the keyboard path, so it keeps
+     * recording with the selected microphone instead of doing nothing.
+     */
+    function remoteMicOwnsKey() {
+      if (store.read(STORAGE.remoteMic, '1') === '0') return false
+      const status = remoteMicRuntime.status
+      if (status === null || status === undefined) return false
+      if (status.support !== 'supported') return false
+      if (status.enabled === false) return false
+      return status.phase === 'ready' || status.phase === 'recording'
+    }
+
     /** Replace the cached host status (route replies also come through here). */
     /** Deliver one finished utterance to the panel/composer subscribers. */
     function publishRemoteMicResult(result) {
@@ -782,8 +840,8 @@ window.__ModuleLoader__.load({
       'convert.variant.s2t': '僅字形（s2t）',
       'section.providersHint': '選一個作為預設；選取會寫入 DSH 的語音設定。',
       'section.recorder': '測試錄音',
-      'recordingKeys.title': '錄音按鍵（鍵盤／遙控器）',
-      'recordingKeys.hint': '一組按鍵同時給鍵盤和遙控器用：遙控器的按鍵對系統來說就是鍵盤按鍵。用目前的麥克風錄音，放開就辨識並插入草稿。',
+      'recordingKeys.title': '錄音按鍵（麥克風）',
+      'recordingKeys.hint': '這裡的按鍵用下面「測試錄音」選的麥克風錄音，放開就辨識並插入草稿。鍵盤和遙控器都通：遙控器的按鍵對系統來說就是鍵盤按鍵。',
       'recordingKeys.device': '收音設備：{device}',
       'recordingKeys.deviceHint': '要換麥克風，用下面的「測試錄音」卡；錄音按鍵會跟著換。',
       'recordingKeys.ready': '錄音按鍵已設定',
@@ -796,7 +854,7 @@ window.__ModuleLoader__.load({
       'recordingKeys.pressNow': '正在等按鍵：請按一下鍵盤或遙控器上想用的按鍵（按 Esc 取消）。',
       'recordingKeys.listening': '請按鍵…',
       'recordingKeys.conflict': '兩列綁了同一個鍵：「開始／停止」會優先。',
-      'recordingKeys.oneSet': '每一列可以綁兩顆鍵：一顆鍵盤用、一顆遙控器用，兩顆都會觸發。不需要先綁定遙控器；建議用 F 鍵（鍵盤）和遙控器自己的按鍵，避免和打字衝突。',
+      'recordingKeys.oneSet': '每一列可以綁兩顆鍵：一顆鍵盤用、一顆遙控器用，兩顆都會觸發。不需要先綁定遙控器；建議用 F 鍵（鍵盤）和遙控器自己的按鍵，避免和打字衝突。遙控器那顆語音鍵請綁在下面的「遙控器麥克風（ATVV）」卡，讓它用遙控器自己的麥克風收音。',
       'recordingKeys.addKey': '再綁一顆',
       'recordingKeys.removeKey': '移除 {key}',
       'recordingKeys.modifier': '單獨一顆修飾鍵也綁得到（遙控器的語音鍵通常就是右 Ctrl）；綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。',
@@ -941,6 +999,9 @@ window.__ModuleLoader__.load({
       'remoteMic.unsupported': '此平台不支援遙控器麥克風；請先用系統麥克風。',
       'remoteMic.unavailable': '這個宿主沒有遙控器麥克風路由（可能未重新載入 DSH）。',
       'remoteMic.how': '用法：系統藍牙先連好遙控器 → 啟用 → 按住遙控器語音鍵講話 → 放開。macOS 可能要求一次藍牙權限；Windows 需先在「設定 → 藍牙與裝置」配對。',
+      'remoteMic.key': '錄音按鍵',
+      'remoteMic.keyOwns': 'ATVV 連得上：撳這顆鍵由遙控器自己的麥克風收音，不會再開上面那顆麥克風。',
+      'remoteMic.keyFallback': 'ATVV 未連線：撳這顆鍵會用「測試錄音」選的麥克風收音，跟鍵盤鍵一樣。',
       'remoteMic.empty': '已連線，等待你按住語音鍵…',
       'remoteMic.model': '模型：{phase}',
       'remoteVoice.state.busy': '連線中',
@@ -1008,8 +1069,8 @@ window.__ModuleLoader__.load({
       'convert.variant.s2t': 'Characters only (s2t)',
       'section.providersHint': 'Pick one as the default; the choice is written to the DSH speech settings.',
       'section.recorder': 'Test recording',
-      'recordingKeys.title': 'Recording keys (keyboard / remote)',
-      'recordingKeys.hint': 'One key set serves both the keyboard and the remote: the remote’s buttons are ordinary keyboard events to the system. It records with the current microphone and inserts the transcript on release.',
+      'recordingKeys.title': 'Recording keys (microphone)',
+      'recordingKeys.hint': 'These keys record with the microphone chosen under “Test recording” below and insert the transcript on release. The keyboard and the remote both work: the remote’s buttons are ordinary keyboard events to the system.',
       'recordingKeys.device': 'Input device: {device}',
       'recordingKeys.deviceHint': 'Change the microphone in the “Test recording” card below; the recording keys follow it.',
       'recordingKeys.ready': 'Recording keys set',
@@ -1022,7 +1083,7 @@ window.__ModuleLoader__.load({
       'recordingKeys.pressNow': 'Waiting for a key: press the key you want on the keyboard or the remote (Esc cancels).',
       'recordingKeys.listening': 'Press a key…',
       'recordingKeys.conflict': 'Both rows are bound to the same key; “Start and stop” wins.',
-      'recordingKeys.oneSet': 'Each row takes two keys: one for the keyboard and one for the remote, and either one triggers. No remote binding is required; prefer an F-key for the keyboard and the remote’s own button, so typing stays unaffected.',
+      'recordingKeys.oneSet': 'Each row takes two keys: one for the keyboard and one for the remote, and either one triggers. No remote binding is required; prefer an F-key for the keyboard and the remote’s own button, so typing stays unaffected. Bind the remote’s voice button in the “Remote microphone (ATVV)” card below so it records from the remote’s own microphone.',
       'recordingKeys.addKey': 'Bind another',
       'recordingKeys.removeKey': 'Remove {key}',
       'recordingKeys.modifier': 'A lone modifier key can be bound too (the remote’s voice button is usually right Ctrl); bind the right-hand one, since the left-hand Ctrl/Shift collides with system shortcuts.',
@@ -1167,6 +1228,9 @@ window.__ModuleLoader__.load({
       'remoteMic.unsupported': 'This platform does not support the remote microphone; use the system microphone for now.',
       'remoteMic.unavailable': 'This host exposes no remote-microphone route (DSH may not have been reloaded).',
       'remoteMic.how': 'Connect the remote in the system Bluetooth settings first, then enable, then hold the remote voice key and speak. macOS may ask for Bluetooth permission once; Windows needs the device paired in Settings → Bluetooth & devices.',
+      'remoteMic.key': 'Recording key',
+      'remoteMic.keyOwns': 'ATVV connected: this key records from the remote’s own microphone and does not start the microphone above.',
+      'remoteMic.keyFallback': 'ATVV not connected: this key records with the microphone chosen under “Test recording”, exactly like a keyboard key.',
       'remoteMic.empty': 'Connected; waiting for you to hold the voice key…',
       'remoteMic.model': 'Model: {phase}',
       'remoteVoice.state.busy': 'connecting',
@@ -1921,8 +1985,10 @@ window.__ModuleLoader__.load({
       // remote happens to be bound: a microphone alone is a complete setup.
       const device = useMicrophoneLabel() || say('mic.default')
       // Every bound trigger, so the tooltip shows both the keyboard key and the
-      // remote's button when the user bound one of each.
-      const keyLabels = (keys.toggle.length > 0 ? keys.toggle : keys.stop).map((binding) => binding.label)
+      // remote's button when the user bound one of each. The remote microphone's
+      // own key is listed too: it falls back to this microphone when ATVV is off.
+      const keyLabels = [...(keys.toggle.length > 0 ? keys.toggle : keys.stop), ...keys.remote]
+        .map((binding) => binding.label)
       const keyText = keyLabels.length > 0 ? keyLabels.join(' / ') : say('remoteVoice.noKey')
       const remoteText = snapshot.unavailable
         ? say('remoteVoice.unavailable')
@@ -2882,9 +2948,9 @@ window.__ModuleLoader__.load({
       const recordingKeyRow = (which) => {
         const bindings = keysState[which]
         const listening = keysState.learning === which
-        const full = bindings.length >= MAX_BINDINGS
+        const full = bindings.length >= slotCap(which)
         return h('div', { key: which, className: 'stt-binding' },
-          h('span', { className: 'stt-binding-label' }, say(which === 'toggle' ? 'recordingKeys.toggle' : 'recordingKeys.stop')),
+          h('span', { className: 'stt-binding-label' }, say(SLOT_LABELS[which])),
           h('div', { className: 'stt-binding-chips' },
             bindings.length === 0
               ? h('code', { className: 'stt-code' }, say('remote.unbound'))
@@ -2970,7 +3036,7 @@ window.__ModuleLoader__.load({
         ),
         recordingKeyRow('stop'),
         h('p', { className: 'stt-note' }, say('recordingKeys.stopHint')),
-        keysState.learning !== null
+        keysState.learning === 'toggle' || keysState.learning === 'stop'
           ? h('div', { className: 'stt-listening' }, say('recordingKeys.pressNow'))
           : null,
         bindingsConflict(keysState.toggle, keysState.stop)
@@ -3270,6 +3336,15 @@ window.__ModuleLoader__.load({
           ),
         ),
         h('p', { className: 'stt-note' }, say('remoteMic.how')),
+        // Each microphone carries its own recording key: this one is the
+        // remote's own voice button, and it records from the remote's
+        // microphone whenever the ATVV helper can take it.
+        recordingKeyRow('remote'),
+        h('p', { className: 'stt-note' },
+          say(remoteMicOwnsKey() ? 'remoteMic.keyOwns' : 'remoteMic.keyFallback')),
+        keysState.learning === 'remote'
+          ? h('div', { className: 'stt-listening' }, say('recordingKeys.pressNow'))
+          : null,
         h('div', { className: 'stt-row' },
           remoteMic?.model?.phase
             ? h(StatusPill, { tone: remoteMic.model.phase === 'ready' ? 'success' : remoteMic.model.phase === 'standby' ? 'muted' : 'warn' },
