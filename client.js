@@ -1049,8 +1049,11 @@ window.__ModuleLoader__.load({
       if (!globalKeysRuntime.enabled) return Promise.resolve()
       if (globalKeysRuntime.started !== null) return globalKeysRuntime.started
       globalKeysRuntime.started = (async () => {
+        // A remount (the composer re-renders often) must not re-POST start and
+        // re-send the bindings every time: that churns the helper for nothing.
+        const alreadyRunning = globalKeysRuntime.status?.running === true
         try {
-          applyGlobalKeyStatus(await postKeyRoute('/stt-hant/keys/start'))
+          if (!alreadyRunning) applyGlobalKeyStatus(await postKeyRoute('/stt-hant/keys/start'))
           globalKeysRuntime.error = null
         } catch (error) {
           globalKeysRuntime.error = errorText(error)
@@ -1065,8 +1068,10 @@ window.__ModuleLoader__.load({
           }
           notifyGlobalKeys()
         }
-        // The helper only knows which keys matter after it is up.
-        void syncGlobalBindings()
+        // The helper only knows which keys matter after it is up. On a remount
+        // the bindings are already registered, so only sync when this call is
+        // what brought the helper up.
+        if (!alreadyRunning) void syncGlobalBindings()
       })().finally(() => { globalKeysRuntime.started = null })
       return globalKeysRuntime.started
     }
