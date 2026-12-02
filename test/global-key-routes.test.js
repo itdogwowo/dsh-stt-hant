@@ -98,7 +98,7 @@ test('the key routes refuse the wrong methods', async () => {
   assert.deepEqual(calls, [], 'a refused request never starts or stops the helper')
 })
 
-test('the panel’s bindings become hotkeys, and keys Windows cannot take are reported', async () => {
+test('the panel’s bindings become hotkeys, and a lone modifier is watched instead', async () => {
   const { scope, routes } = createScope()
   const bound = []
   const { keys } = createKeys({
@@ -120,9 +120,15 @@ test('the panel’s bindings become hotkeys, and keys Windows cannot take are re
   })
   assert.equal(response.code, 200)
   const payload = parse(response)
-  assert.deepEqual(payload.registered, [{ id: 'toggle', vk: 0x78 }])
-  assert.deepEqual(payload.skipped.map((entry) => entry.slot), ['stop'], 'a lone modifier cannot be a hotkey')
-  assert.deepEqual(bound[0], [{ id: 'toggle', vk: 0x78 }])
+  assert.deepEqual(payload.registered, [
+    { id: 'toggle', vk: 0x78 },
+    { id: 'stop', vk: 0xa3, poll: true },
+  ])
+  assert.deepEqual(payload.skipped, [], 'a modifier is watched, not dropped')
+  assert.deepEqual(bound[0], [
+    { id: 'toggle', vk: 0x78 },
+    { id: 'stop', vk: 0xa3, poll: true },
+  ])
 })
 
 test('a helper that cannot start answers 502 with the reason', async () => {

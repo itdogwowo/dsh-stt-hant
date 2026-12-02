@@ -31,9 +31,14 @@ from ctypes import wintypes
 WM_INPUT = 0x00FF
 WM_DESTROY = 0x0002
 WM_QUIT = 0x0012
+WM_TIMER = 0x0113
 WM_HOTKEY = 0x0312
 WM_APP = 0x8000
 MOD_NOREPEAT = 0x4000
+# Watched modifiers are polled with this timer: fast enough for push-to-talk,
+# slow enough that one SetTimer costs nothing.
+WATCH_TIMER_ID = 1
+WATCH_INTERVAL_MS = 30
 RID_INPUT = 0x10000003
 RIDI_DEVICENAME = 0x20000007
 RIM_TYPEKEYBOARD = 1
@@ -181,6 +186,13 @@ user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int,
 user32.RegisterHotKey.restype = wintypes.BOOL
 user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.UnregisterHotKey.restype = wintypes.BOOL
+user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT,
+                            ctypes.c_void_p]
+user32.SetTimer.restype = ctypes.c_size_t
+user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+user32.KillTimer.restype = wintypes.BOOL
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
 kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
@@ -201,6 +213,13 @@ _hotkey_numbers = {}  # slot id -> the integer id Windows knows
 _hotkey_vks = {}      # slot id -> virtual-key code
 _hotkey_slots = {}    # the integer id Windows knows -> slot id
 _hotkey_next = [100]
+# A lone modifier cannot be a hotkey (Windows wants MOD_* + an ordinary key), so
+# the remote's own button is polled instead: only the keys the host asked for,
+# never the rest of the keyboard. Press *and* release are reported, so holding
+# keeps working.
+_watch_slots = {}   # slot id -> watched virtual-key code
+_watch_state = {}   # virtual-key code -> last reported down state
+_watch_timer = [False]
 # Binds arrive on the stdin thread but RegisterHotKey must run on the thread
 # that owns the window, so they are queued here and woken with WM_APP.
 _bind_queue = []
@@ -317,6 +336,9 @@ def window_proc(hwnd, message, wparam, lparam):
         if message == WM_HOTKEY:
             handle_hotkey(int(wparam or 0))
             return 0
+        if message == WM_TIMER and int(wparam or 0) == WATCH_TIMER_ID:
+            poll_watched()
+            return 0
         if message == WM_DESTROY:
             user32.PostQuitMessage(0)
             return 0
@@ -336,6 +358,43 @@ def unregister_all():
     _hotkey_numbers.clear()
     _hotkey_vks.clear()
     _hotkey_slots.clear()
+    _watch_slots.clear()
+    _watch_state.clear()
+    if _watch_timer[0] and handle:
+        user32.KillTimer(handle, WATCH_TIMER_ID)
+    _watch_timer[0] = False
+
+
+def ensure_watch_timer():
+    if _watch_timer[0] or not _watch_slots:
+        return
+    handle = _window[0]
+    if not handle:
+        return
+    if user32.SetTimer(handle, WATCH_TIMER_ID, WATCH_INTERVAL_MS, None):
+        _watch_timer[0] = True
+    else:
+        emit_error("SetTimer failed: %d" % ctypes.get_last_error())
+
+
+def watch_one(slot, vk):
+    """Start reporting press/release for one modifier. Window thread only."""
+    if not _window[0] or not slot or vk <= 0:
+        return
+    _watch_slots[slot] = vk
+    _watch_state.setdefault(vk, False)
+    ensure_watch_timer()
+
+
+def poll_watched():
+    """One timer tick: report the edges of the watched keys, nothing else."""
+    for slot, vk in list(_watch_slots.items()):
+        down = (user32.GetAsyncKeyState(vk) & 0x8000) != 0
+        if down == _watch_state.get(vk, False):
+            continue
+        _watch_state[vk] = down
+        write_line({"t": "hotkey", "id": slot, "vk": vk, "down": down,
+                    "poll": True})
 
 
 def bind_one(slot, vk):
@@ -372,11 +431,16 @@ def apply_commands(commands):
             del _bind_failed[:]
         elif kind == "bind":
             bind_one(command[1], command[2])
+        elif kind == "watch":
+            watch_one(command[1], command[2])
         elif kind == "commit":
+            keys = [{"id": slot, "vk": vk} for slot, vk in _hotkey_vks.items()]
+            keys.extend({"id": slot, "vk": vk, "poll": True}
+                        for slot, vk in _watch_slots.items())
             write_line({
                 "t": "bound",
                 "mode": "hotkeys",
-                "keys": [{"id": slot, "vk": vk} for slot, vk in _hotkey_vks.items()],
+                "keys": keys,
                 "failed": list(_bind_failed),
             })
             del _bind_failed[:]
@@ -396,7 +460,8 @@ def watch_stdin():
             if not line:
                 break
             # Plain-word commands, so the C# helper can parse them without a
-            # JSON library: "clear", "bind <slot> <vk>", "commit".
+            # JSON library: "clear", "bind <slot> <vk>", "watch <slot> <vk>",
+            # "commit".
             parts = line.split()
             if not parts:
                 continue
@@ -405,6 +470,11 @@ def watch_stdin():
             elif parts[0] == "bind" and len(parts) >= 3:
                 try:
                     _bind_queue.append(("bind", parts[1], int(parts[2], 0)))
+                except ValueError:
+                    continue
+            elif parts[0] == "watch" and len(parts) >= 3:
+                try:
+                    _bind_queue.append(("watch", parts[1], int(parts[2], 0)))
                 except ValueError:
                     continue
             elif parts[0] == "commit":

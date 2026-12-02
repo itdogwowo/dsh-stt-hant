@@ -86,22 +86,23 @@
 
 錄音鍵預設只監聽 DSH 視窗的 `keydown`，所以視窗沒有焦點時按下去沒有反應。面板「② 錄音按鍵」卡有一個「DSH 沒焦點時也收得到（全域按鍵）」開關，打開後由宿主跑一支小幫手。
 
-**運作模式是系統快捷鍵（`RegisterHotKey`），不是讀鍵盤。** 面板把綁定（`toggle`／`stop`）交給宿主，宿主用 `lib/key-map.js` 的 `virtualKeyFor()` 換成 virtual-key，再經 stdin 的 `clear` / `bind <slot> <vk>` / `commit` 指令叫小幫手註冊。之後 Windows 只會通知小幫手「你訂閱的那顆鍵被按了」（`WM_HOTKEY`），其他按鍵它一個都看不到——這正是它跟 keylogger 的分界。
+**運作模式是系統快捷鍵（`RegisterHotKey`），加上對單一修飾鍵的狀態查詢，不是讀鍵盤。** 面板把綁定（`toggle`／`stop`／`remote`）交給宿主，宿主用 `lib/key-map.js` 的 `virtualKeyFor()` 換成 virtual-key，再經 stdin 的 `clear` / `bind <slot> <vk>` / `watch <slot> <vk>` / `commit` 指令叫小幫手訂閱。普通鍵（F 鍵、字母、方向鍵…）註冊成系統快捷鍵：之後 Windows 只會通知小幫手「你訂閱的那顆鍵被按了」（`WM_HOTKEY`），其他按鍵它一個都看不到——這正是它跟 keylogger 的分界。單獨的修飾鍵（遙控器那粒右 Ctrl）**不可能**當快捷鍵（Windows 的快捷鍵一定是 `MOD_* + 一個普通鍵`），所以改用 `watch`：小幫手只對那一顆鍵問 `GetAsyncKeyState`，按落與放開都會報，而且不會吞掉那顆鍵。
 
-1. **小幫手**（`native/global-key.cs`，第一次使用時用 `csc.exe` 編譯，或先跑 `native/build.ps1 -Target globalkey`）：建立 message-only 隱藏視窗，把宿主要求的鍵註冊成系統快捷鍵，收到 `WM_HOTKEY` 就吐一行 `{"t":"hotkey","id":"toggle","vk":120}`。`{"t":"bound","keys":[...],"failed":[...]}` 回報實際註冊成功的鍵（`failed` 帶 Win32 錯誤碼，最常見是 1409 已被其他程式佔用）。
+1. **小幫手**（`native/global-key.cs`，第一次使用時用 `csc.exe` 編譯，或先跑 `native/build.ps1 -Target globalkey`）：建立 message-only 隱藏視窗，把宿主要求的鍵註冊成系統快捷鍵，收到 `WM_HOTKEY` 就吐一行 `{"t":"hotkey","id":"toggle","vk":120}`。被 `watch` 的修飾鍵則靠一個 30 ms 的 `SetTimer`（`WM_TIMER`）查 `GetAsyncKeyState`，只在狀態改變時吐 `{"t":"hotkey","id":"remote","vk":163,"down":true,"poll":true}`（放開時 `down:false`）。`{"t":"bound","keys":[...],"failed":[...]}` 回報實際訂閱成功的鍵（`failed` 帶 Win32 錯誤碼，最常見是 1409 已被其他程式佔用）。
 2. **宿主換名字**：`lib/key-map.js` 的 `mapVirtualKey()` 把 vk 換回瀏覽器的 `{key, code}`，事件經 SSE（`/stt-hant/keys/events`）推給面板與對話框控制，兩邊都餵同一個 `recordingKeys.handleDown`——所以「哪顆鍵錄音」的邏輯只有一份。
 3. **不會觸發兩次**：串流活著時（`globalKeysOwnInput()`），頁面自己的 `keydown` 監聽會讓路；串流斷線或未開啟時，頁面監聽接手，錄音鍵仍然可用。
 4. **事件只送一次**：狀態帶著最近 8 個事件的遞增 id，重連或輪詢回看時只補未見過的；第一次收到的狀態只當基準線，不會拿歷史事件去開錄音。
 5. **編譯版被端點防護隔離時自動降級**：宿主先試編譯好的 exe；它若在說 `ready` 之前就死掉（Cortex XDR 的隔離就是這樣），宿主會改用 `native/global-key.py`——同一份協議、同一個行為，但載體是已受信任的 `python.exe`，不編譯任何執行檔。`DSH_STT_HANT_PYTHON` 可指定解譯器。
-6. **遙控器不受影響**：遙控器語音鍵走 ATVV 音訊流（`voice-start` / `voice-stop`），仍然支援按住說話，也不需要註冊快捷鍵。
+6. **遙控器兩條路都通**：遙控器語音鍵走 ATVV 音訊流（`voice-start` / `voice-stop`）時，按住說話由音訊流本身決定；ATVV 沒連上時，同一粒鍵（右 Ctrl）經上面的 `watch` 路徑仍然可以在任何視窗觸發系統麥克風錄音，而且有 key-up，所以按住也成立。
 
 路由：`GET /stt-hant/keys/status`、`POST /stt-hant/keys/start`、`POST /stt-hant/keys/stop`、`POST /stt-hant/keys/bind`、`GET /stt-hant/keys/events`（SSE），全部走同一套同源 loopback 防護（`lib/http-fence.js`）。
 
 限制：
 
 - **輸出預設跟隨全域按鍵**：全域按鍵開著、而使用者未明確選過輸出模式時，完成的文字會**貼到前景視窗**（經 `native/textin.exe`：備份剪貼簿 → Ctrl+V → 還原），而不是留在 DSH 草稿。否則就會出現「外面按鍵有反應、但看不到文字」——文字其實進了 DSH 的草稿。在面板選過一次就以使用者的選擇為準（`dsh-stt-hant.output.mode`）。
-- **只有「按一下」，沒有 key-up**：Windows 的快捷鍵不報放開，所以鍵盤版本是「按一下開始、再按一下結束」；面板會停用「按住說話」。要按住請用遙控器（音訊流驅動）。
-- **快捷鍵會吞掉那顆鍵**：註冊後其他程式收不到它，所以請綁 F 鍵。綁一般字母會令該字母在整個系統打不出來；面板會擋（`skipped`）單獨的修飾鍵（左右 Ctrl／Shift 這類不能當快捷鍵）。
+- **快捷鍵只有「按一下」，沒有 key-up**：Windows 的快捷鍵不報放開，所以綁 F 鍵時是「按一下開始、再按一下結束」，面板的「按住說話」對它無效。綁單獨修飾鍵（遙控器那粒右 Ctrl）則走 `watch`，有 key-up、可以按住、也不會吞掉那顆鍵。
+- **快捷鍵會吞掉那顆鍵**：註冊成快捷鍵後其他程式收不到它，所以請綁 F 鍵。綁一般字母會令該字母在整個系統打不出來；`watch` 的路徑不會吞鍵，但也只有修飾鍵（左右 Ctrl／Shift／Alt／Win）能走這條路，其他鍵一律當快捷鍵。
+- **同一個鍵綁在麥克風列（而不是 ATVV 卡）**：ATVV 連上時，同一次按下會同時開系統麥克風。client 見到 ATVV 狀態轉為 `recording` 就丟棄系統麥克風那一份（`micSession.polledTrigger`），所以同一句話不會出兩段字。想完全避免就把它綁在 ATVV 卡的按鍵列。
 - **管理員權限的視窗**：快捷鍵是全域的，這條限制在 hotkey 模式下不存在。
 - **端點防護**：編譯版 exe 仍可能被當成 keylogger 隔離（見 `docs/PITFALLS.md`）。宿主會自動降級到 Python 版；若連 Python 都沒有，面板會寫出原因。
 - **不要重複試 exe**：第一次降級成功後，宿主會在 cache 目錄寫 `global-key.no-exe` 標記，之後每次啟動直接走 Python，不再編譯、不再啟動任何執行檔。`DSH_STT_HANT_GLOBAL_KEY_RUNTIME=script` 亦可強制腳本版（`=exe` 則強制執行檔）；`DSH_STT_HANT_PYTHON` 指定解譯器。

@@ -34,8 +34,13 @@ internal static class GlobalKey
     private const int WM_INPUT = 0x00FF;
     private const int WM_DESTROY = 0x0002;
     private const int WM_QUIT = 0x0012;
+    private const int WM_TIMER = 0x0113;
     private const int WM_HOTKEY = 0x0312;
     private const int WM_APP = 0x8000;
+    // Watched modifiers are polled with this timer: fast enough for
+    // push-to-talk, slow enough that one SetTimer costs nothing.
+    private const int WATCH_TIMER_ID = 1;
+    private const uint WATCH_INTERVAL_MS = 30;
     private const uint MOD_NOREPEAT = 0x4000;
     private const uint RID_INPUT = 0x10000003;
     private const uint RIDI_DEVICENAME = 0x20000007;
@@ -165,6 +170,15 @@ internal static class GlobalKey
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetTimer(IntPtr hWnd, IntPtr id, uint interval, IntPtr callback);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool KillTimer(IntPtr hWnd, IntPtr id);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vk);
+
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
@@ -217,6 +231,13 @@ internal static class GlobalKey
     private static readonly List<string> BindFailed = new List<string>();
     private static readonly object BindLock = new object();
     private static int hotkeyNext = 100;
+    // A lone modifier cannot be a hotkey (Windows wants MOD_* + an ordinary
+    // key), so the remote's own button is polled instead: only the keys the host
+    // asked for, never the rest of the keyboard. Press and release both arrive,
+    // so holding keeps working.
+    private static readonly Dictionary<string, int> WatchSlots = new Dictionary<string, int>();
+    private static readonly Dictionary<int, bool> WatchState = new Dictionary<int, bool>();
+    private static bool watchTimer;
 
     private static void Main(string[] args)
     {
@@ -256,7 +277,7 @@ internal static class GlobalKey
             while ((line = Console.In.ReadLine()) != null)
             {
                 // Plain-word commands, so no JSON library is needed here:
-                // "clear", "bind <slot> <vk>", "commit".
+                // "clear", "bind <slot> <vk>", "watch <slot> <vk>", "commit".
                 string text = line.Trim();
                 if (text.Length == 0) continue;
                 lock (BindLock) { BindQueue.Add(text); }
@@ -349,6 +370,11 @@ internal static class GlobalKey
         if (message == WM_HOTKEY)
         {
             HandleHotkey(wParam.ToInt32());
+            return IntPtr.Zero;
+        }
+        if (message == WM_TIMER && wParam.ToInt32() == WATCH_TIMER_ID)
+        {
+            PollWatched();
             return IntPtr.Zero;
         }
         if (message == WM_DESTROY)
@@ -529,6 +555,13 @@ internal static class GlobalKey
             BindOne(parts[1], vk);
             return;
         }
+        if (parts[0] == "watch" && parts.Length >= 3)
+        {
+            int vk;
+            if (!int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out vk)) return;
+            WatchOne(parts[1], vk);
+            return;
+        }
         if (parts[0] == "commit") EmitBound();
     }
 
@@ -541,6 +574,50 @@ internal static class GlobalKey
         HotkeyNumbers.Clear();
         HotkeyVks.Clear();
         HotkeySlots.Clear();
+        WatchSlots.Clear();
+        WatchState.Clear();
+        if (watchTimer)
+        {
+            KillTimer(window, new IntPtr(WATCH_TIMER_ID));
+            watchTimer = false;
+        }
+    }
+
+    private static void EnsureWatchTimer()
+    {
+        if (watchTimer || WatchSlots.Count == 0 || window == IntPtr.Zero) return;
+        if (SetTimer(window, new IntPtr(WATCH_TIMER_ID), WATCH_INTERVAL_MS, IntPtr.Zero) != IntPtr.Zero)
+        {
+            watchTimer = true;
+        }
+        else
+        {
+            EmitError("SetTimer failed: " + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    private static void WatchOne(string slot, int vk)
+    {
+        if (window == IntPtr.Zero || string.IsNullOrEmpty(slot) || vk <= 0) return;
+        WatchSlots[slot] = vk;
+        if (!WatchState.ContainsKey(vk)) WatchState[vk] = false;
+        EnsureWatchTimer();
+    }
+
+    // One timer tick: report the edges of the watched keys, nothing else.
+    private static void PollWatched()
+    {
+        foreach (KeyValuePair<string, int> pair in new List<KeyValuePair<string, int>>(WatchSlots))
+        {
+            bool down = (GetAsyncKeyState(pair.Value) & 0x8000) != 0;
+            bool before;
+            WatchState.TryGetValue(pair.Value, out before);
+            if (down == before) continue;
+            WatchState[pair.Value] = down;
+            Write("{\"t\":\"hotkey\",\"id\":\"" + Escape(pair.Key) + "\",\"vk\":"
+                + pair.Value.ToString(CultureInfo.InvariantCulture) + ",\"down\":"
+                + (down ? "true" : "false") + ",\"poll\":true}");
+        }
     }
 
     private static void BindOne(string slot, int vk)
@@ -578,6 +655,14 @@ internal static class GlobalKey
             first = false;
             json.Append("{\"id\":\"").Append(Escape(pair.Key));
             json.Append("\",\"vk\":").Append(pair.Value.ToString(CultureInfo.InvariantCulture)).Append('}');
+        }
+        foreach (KeyValuePair<string, int> pair in WatchSlots)
+        {
+            if (!first) json.Append(',');
+            first = false;
+            json.Append("{\"id\":\"").Append(Escape(pair.Key));
+            json.Append("\",\"vk\":").Append(pair.Value.ToString(CultureInfo.InvariantCulture));
+            json.Append(",\"poll\":true}");
         }
         json.Append("],\"failed\":[");
         json.Append(string.Join(",", BindFailed.ToArray()));

@@ -611,6 +611,46 @@ test('a global key from the host stream triggers the same recording path', async
   assert.equal(speech.catalogCalls, baseline + 1, 'the same press is not handled twice')
 })
 
+test('the remote microphone’s own button is offered to the host as a global key', async () => {
+  // Right Ctrl is the Xiaomi remote's voice button: a lone modifier, so the host
+  // watches it rather than registering a hotkey. The page still has to send it,
+  // otherwise the button only works while DSH has the focus.
+  const remoteKey = {
+    key: 'Control', code: 'ControlRight', ctrl: false, alt: false, shift: false, meta: false,
+    label: 'Control · ControlRight',
+  }
+  const storage = {
+    'dsh-stt-hant.remote.voice': JSON.stringify([remoteKey]),
+    'dsh-stt-hant.global.keys': '1',
+  }
+  const speech = createSpeech()
+  const requests = []
+  const fetchImpl = async (path, init = {}) => {
+    const url = String(path)
+    requests.push({ url, method: init.method ?? 'GET', body: init.body === undefined ? null : JSON.parse(String(init.body)) })
+    return { ok: true, status: 200, json: async () => ({ running: true, mode: 'hotkeys', recent: [], seq: 0 }) }
+  }
+  class FakeEventSource {
+    constructor(url) { this.url = url }
+    close() {}
+  }
+  const { plugin } = loadSandbox({ storage, speech, fetchImpl, EventSource: FakeEventSource, reactEffects: true })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  panel.component({ t: (key) => key })
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  const bindCall = requests.find((entry) => entry.url.includes('/stt-hant/keys/bind'))
+  assert.ok(bindCall, 'the panel tells the host which keys to register')
+  assert.deepEqual(bindCall.body.keys, [{ slot: 'remote', key: 'Control', code: 'ControlRight' }])
+})
+
 test('binding a recording key turns global keys on by default on Windows', async () => {
   const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
   const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }

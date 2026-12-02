@@ -312,8 +312,35 @@ test('binding a key writes the registration commands the helper understands', as
   assert.match(written, /commit/)
   // The helper answers with what it actually registered.
   child.say(JSON.stringify({ t: 'bound', mode: 'hotkeys', keys: [{ id: 'toggle', vk: 120 }], failed: [] }))
-  assert.deepEqual(bridge.status().bindings, [{ id: 'toggle', vk: 120 }])
+  assert.deepEqual(bridge.status().bindings, [{ id: 'toggle', vk: 120, poll: false }])
   assert.equal(bridge.status().bindError, null)
+})
+
+test('a lone modifier is watched instead of registered as a hotkey', async () => {
+  const { bridge, child } = createBridge()
+  await bridge.start()
+  child.say(JSON.stringify({ t: 'ready', version: 1, mode: 'hotkeys', devices: [] }))
+  bridge.bind([{ id: 'toggle', vk: 0x78 }, { id: 'remote', vk: 0xa3, poll: true }])
+  const written = child.written.join('')
+  assert.match(written, /bind toggle 120/)
+  assert.match(written, /watch remote 163/)
+  // A watched key reports press and release, which is what push-to-talk needs
+  // for the remote's own button.
+  child.say(JSON.stringify({ t: 'bound', mode: 'hotkeys', keys: [
+    { id: 'toggle', vk: 120 },
+    { id: 'remote', vk: 163, poll: true },
+  ], failed: [] }))
+  assert.deepEqual(bridge.status().bindings, [
+    { id: 'toggle', vk: 120, poll: false },
+    { id: 'remote', vk: 163, poll: true },
+  ])
+  child.say(JSON.stringify({ t: 'hotkey', id: 'remote', vk: 0xa3, down: true, poll: true }))
+  child.say(JSON.stringify({ t: 'hotkey', id: 'remote', vk: 0xa3, down: false, poll: true }))
+  const events = bridge.status().recent.filter((entry) => entry.kind === 'key')
+  assert.deepEqual(events.map((entry) => [entry.code, entry.down, entry.poll]), [
+    ['ControlRight', false, true],
+    ['ControlRight', true, true],
+  ])
 })
 
 test('a bind made before the helper is up is sent when it says ready', async () => {

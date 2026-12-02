@@ -5,6 +5,7 @@ import {
   describeRawKey,
   mapRawKey,
   mapVirtualKey,
+  pollVirtualKeyFor,
   rawKeyCode,
   rawKeyName,
   virtualKeyFor,
@@ -71,6 +72,27 @@ test('a lone modifier cannot be a hotkey, and is refused instead of guessed', ()
   assert.equal(virtualKeyFor({ key: 'Shift', code: 'ShiftLeft' }), null)
   assert.equal(virtualKeyFor(null), null)
   assert.equal(virtualKeyFor({}), null)
+})
+
+test('a lone modifier is watched by its own virtual key, side included', () => {
+  assert.equal(pollVirtualKeyFor({ key: 'Control', code: 'ControlRight' }), 0xa3)
+  assert.equal(pollVirtualKeyFor({ key: 'Control', code: 'ControlLeft' }), 0xa2)
+  assert.equal(pollVirtualKeyFor({ key: 'Shift', code: 'ShiftRight' }), 0xa1)
+  assert.equal(pollVirtualKeyFor({ key: 'Alt', code: 'AltRight' }), 0xa5)
+  assert.equal(pollVirtualKeyFor({ key: 'Meta', code: 'MetaRight' }), 0x5c)
+  // A binding stored with only `key` still has to resolve to one side.
+  assert.equal(pollVirtualKeyFor({ key: 'Control' }), 0xa2)
+  // Anything that is already a hotkey is not watched.
+  assert.equal(pollVirtualKeyFor({ key: 'F9', code: 'F9' }), null)
+  assert.equal(pollVirtualKeyFor(null), null)
+})
+
+test('a watched key comes back named by side, so the release matches the binding', () => {
+  assert.deepEqual(mapVirtualKey(0xa3), { key: 'Control', code: 'ControlRight' })
+  assert.deepEqual(mapVirtualKey(0xa2), { key: 'Control', code: 'ControlLeft' })
+  assert.deepEqual(mapVirtualKey(0xa0), { key: 'Shift', code: 'ShiftLeft' })
+  assert.deepEqual(mapVirtualKey(0xa5), { key: 'Alt', code: 'AltRight' })
+  assert.deepEqual(mapVirtualKey(0x5c), { key: 'Meta', code: 'MetaRight' })
 })
 
 test('a hotkey notification names the same key the page would have seen', () => {

@@ -22,9 +22,11 @@ Bluetooth remote.
   (`RegisterHotKey` through `native/global-key.cs`). The helper never sees any
   other key — that is the point: reading the whole keyboard is the shape of a
   keylogger and managed machines quarantine it, while subscribing to one
-  shortcut is an ordinary thing every launcher does. The price is that a hotkey
-  reports press only, so the keyboard version is press-once/again; the remote
-  keeps push-to-talk because its button is driven by the ATVV audio stream.
+  shortcut is an ordinary thing every launcher does. A hotkey reports press
+  only, so an ordinary key is press-once/again; a lone modifier (the remote's
+  right Ctrl) cannot be a hotkey at all, so the helper instead asks Windows
+  about that one key every 30 ms, which reports press *and* release (holding
+  works) and never swallows it.
   If the compiled helper is quarantined anyway, the host falls back to the same
   protocol implemented in Python (`native/global-key.py`), which needs no
   executable. The page listener steps aside while the stream is live, so one

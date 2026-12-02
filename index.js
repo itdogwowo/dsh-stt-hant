@@ -18,10 +18,10 @@ import { selfRejection } from './lib/http-fence.js'
 import { createRemoteMicBridge, defaultCacheDir } from './lib/native-bridge.js'
 import { createTextinBridge } from './lib/textin-bridge.js'
 import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
-import { virtualKeyFor } from './lib/key-map.js'
+import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.16.0'
+export const HOST_VERSION = '0.17.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -525,9 +525,12 @@ export function registerGlobalKeyRoutes(scope, keys, warn) {
     }
   })
 
-  // The hotkey list is the panel's, not the host's: the page owns the bindings,
-  // so it tells the host which keys to register. Bindings that cannot become a
-  // system hotkey (modifiers, keys Windows reserves) come back in `skipped`.
+  // The key list is the panel's, not the host's: the page owns the bindings,
+  // so it tells the host which keys to register. An ordinary key becomes a
+  // system hotkey; a lone modifier (the remote's button is usually right Ctrl)
+  // cannot be one, so it is *watched* instead — the helper asks Windows about
+  // that key alone, and both press and release arrive. Only keys that are
+  // neither come back in `skipped`.
   route('exact', '/stt-hant/keys/bind', async (req, res) => {
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'method not allowed' })
@@ -545,7 +548,8 @@ export function registerGlobalKeyRoutes(scope, keys, warn) {
     const skipped = []
     for (const entry of wanted) {
       const slot = typeof entry?.slot === 'string' ? entry.slot : ''
-      const vk = virtualKeyFor(entry)
+      const hotkey = virtualKeyFor(entry)
+      const vk = hotkey ?? pollVirtualKeyFor(entry)
       if (slot === '' || vk === null) {
         skipped.push({
           slot,
@@ -554,7 +558,7 @@ export function registerGlobalKeyRoutes(scope, keys, warn) {
         })
         continue
       }
-      registered.push({ id: slot, vk })
+      registered.push(hotkey === null ? { id: slot, vk, poll: true } : { id: slot, vk })
     }
     if (typeof keys.bind === 'function') keys.bind(registered)
     sendJson(res, 200, { ...keys.status(), ok: true, registered, skipped, hostVersion: HOST_VERSION })

@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.16.0'
+    const PLUGIN_VERSION = '0.17.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     const KEY_NAMES = {
@@ -144,6 +144,9 @@ window.__ModuleLoader__.load({
       copyMode: store.read(STORAGE.recordCopy, store.read(LEGACY_HOTKEY_COPY, '') === '1' ? '1' : '') === '1',
       learning: null, // 'toggle' | 'stop' | 'remote' | null
       holdKey: null,
+      // Set per delivered key: a watched modifier (the remote's own button) also
+      // reports its release, so holding works there; a system hotkey does not.
+      polled: false,
       recent: [],
       listeners: new Set(),
       snapshot() {
@@ -273,9 +276,10 @@ window.__ModuleLoader__.load({
             void micSession.stop()
           } else if (micSession.phase === 'idle' || micSession.phase === 'feedback' || micSession.phase === 'error') {
             // A system hotkey reports only "pressed", so holding cannot work
-            // there: falling back to toggle keeps the recording stoppable.
-            const hotkeyOnly = globalKeysOwnInput() && globalKeysRuntime.status?.mode === 'hotkeys'
+            // there; a watched modifier reports both edges, so it can.
+            const hotkeyOnly = globalKeysOwnInput() && globalKeysRuntime.status?.mode === 'hotkeys' && !this.polled
             if (this.hold && !hotkeyOnly) this.holdKey = { key: event.key, code: event.code }
+            micSession.polledTrigger = this.polled === true
             void micSession.start()
           }
         } else if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
@@ -328,6 +332,10 @@ window.__ModuleLoader__.load({
       token: 0,
       timer: 0,
       stopRequested: false,
+      // True when this recording was started by a watched modifier (the
+      // remote's own button): if the ATVV stream picks the same press up, that
+      // copy wins and this one is discarded.
+      polledTrigger: false,
       listeners: new Set(),
       snapshot() { return { phase: this.phase, error: this.error } },
       notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
@@ -675,6 +683,15 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
       }
       remoteMicRuntime.unavailable = false
+      // The remote's own microphone is now capturing this speech. If the same
+      // press also started the system microphone (the remote's button is bound
+      // in a microphone row rather than in the ATVV card), the system copy is
+      // discarded so the words are not transcribed twice.
+      if ((status?.phase === 'recording') && micSession.polledTrigger
+        && (micSession.phase === 'recording' || micSession.phase === 'requesting')) {
+        micSession.polledTrigger = false
+        micSession.cancel()
+      }
       if (!remoteMicRuntime.seeded && status) {
         remoteMicRuntime.seeded = true
         for (const utterance of status.utterances ?? []) remoteMicRuntime.seen.add(utterance.id)
@@ -842,7 +859,9 @@ window.__ModuleLoader__.load({
       const stored = store.read(STORAGE.globalKeys, '')
       if (stored === '1') return true
       if (stored === '0') return false
-      const bound = recordingKeys.toggle.length > 0 || recordingKeys.stop.length > 0
+      const bound = recordingKeys.toggle.length > 0
+        || recordingKeys.stop.length > 0
+        || recordingKeys.remote.length > 0
       if (!bound) return false
       try {
         return /Windows/i.test(navigator.userAgent)
@@ -875,6 +894,9 @@ window.__ModuleLoader__.load({
           support: this.status?.support ?? null,
           mode: this.status?.mode ?? null,
           bindError: this.status?.bindError ?? null,
+          // A watched modifier (the remote's own button) keeps its release, so
+          // "hold to talk" is possible even in hotkey mode.
+          polled: (this.status?.bindings ?? []).some((entry) => entry?.poll === true),
         }
       },
     }
@@ -933,8 +955,15 @@ window.__ModuleLoader__.load({
         return
       }
       const event = globalKeyEvent(entry)
-      if (entry.down === true) recordingKeys.handleDown(event)
-      else recordingKeys.handleUp(event)
+      if (entry.down === true) {
+        recordingKeys.polled = entry.poll === true
+        recordingKeys.handleDown(event)
+        // Only this one event came from a watched key; the page's own listener
+        // must not inherit the flag.
+        recordingKeys.polled = false
+      } else {
+        recordingKeys.handleUp(event)
+      }
     }
 
     /**
@@ -1023,11 +1052,11 @@ window.__ModuleLoader__.load({
      */
     async function syncGlobalBindings() {
       if (!globalKeysRuntime.enabled) return
-      // Only the two microphone keys are registered: the remote's own button is
-      // driven by its audio stream (ATVV), and a lone modifier cannot be a
-      // system hotkey anyway.
+      // Every recording key is offered to the host: an ordinary key becomes a
+      // system hotkey, a lone modifier (the remote's own button) is watched one
+      // key at a time. The host decides which, so this list stays dumb.
       const keys = []
-      for (const slot of ['toggle', 'stop']) {
+      for (const slot of ['toggle', 'stop', 'remote']) {
         for (const binding of recordingKeys[slot] ?? []) {
           keys.push({ slot, key: binding.key, code: binding.code })
         }
@@ -1185,10 +1214,10 @@ window.__ModuleLoader__.load({
       'globalKeys.on': '全域按鍵：開',
       'globalKeys.starting': '全域按鍵：啟動中…',
       'globalKeys.error': '全域按鍵：錯誤',
-      'globalKeys.hint': '打開後，錄音鍵在整個系統都有效——你正在用記事本、瀏覽器、終端機都可以按。插件在背景聽鍵盤，但只是旁聽，不會攔住按鍵，打字照常。',
+      'globalKeys.hint': '打開後，錄音鍵在整個系統都有效——你正在用記事本、瀏覽器、終端機都可以按。插件只訂閱你綁定的鍵，沒有綁的按鍵它一個都看不到，打字照常。',
       'globalKeys.limit': '限制：快捷鍵會吞掉你綁定的那個鍵（其他程式收不到），所以請綁 F 鍵；綁字母會令該字母在整個系統打不出來。macOS 要「輸入監控」權限，暫時未支援。',
-      'globalKeys.hotkeyHold': '這個模式用 Windows 系統快捷鍵：只訂閱你綁定的鍵，其他按鍵插件完全看不到。代價是按一下開始、再按一下結束——要按住說話請用遙控器（它靠音訊流，仍然支援按住）。',
-      'globalKeys.skipped': '以下鍵未能註冊成系統快捷鍵（多半是修飾鍵或被系統佔用），請改綁 F 鍵：{keys}',
+      'globalKeys.hotkeyHold': '這個模式用 Windows 系統快捷鍵：只訂閱你綁定的鍵，其他按鍵插件完全看不到。快捷鍵只有「按下」沒有放開，所以按一下開始、再按一下結束；但若你綁的是修飾鍵（例如遙控器那粒右 Ctrl），插件只會查詢那一粒鍵的狀態，仍然支援按住說話，也不會吞掉按鍵。',
+      'globalKeys.skipped': '以下鍵未能全域使用（既不是系統快捷鍵，也不是可查詢的修飾鍵），請改綁 F 鍵：{keys}',
       'recordingKeys.recording': '錄音中…',
       'recordingKeys.transcribing': '辨識中…',
       'recordingKeys.error': '錯誤：{message}',
@@ -1437,10 +1466,10 @@ window.__ModuleLoader__.load({
       'globalKeys.on': 'Global keys: on',
       'globalKeys.starting': 'Global keys: starting…',
       'globalKeys.error': 'Global keys: error',
-      'globalKeys.hint': 'With this on the recording keys work system-wide — in Notepad, a browser, a terminal. The plugin listens in the background, only passively: it never swallows a key, so typing is unaffected.',
+      'globalKeys.hint': 'With this on the recording keys work system-wide — in Notepad, a browser, a terminal. The plugin only subscribes to the keys you bind, so it never sees any other key and typing is unaffected.',
       'globalKeys.limit': 'Limits: the hotkey swallows the key it binds (other programs never see it), so bind an F-key; binding a letter makes that letter unusable system-wide. macOS needs the Input Monitoring permission and is not supported yet.',
-      'globalKeys.hotkeyHold': 'This mode uses Windows system hotkeys: only the keys you bind are subscribed, and the plugin never sees any other key. The price is press-once to start, press-again to stop — for push-to-talk keep using the remote (it is driven by its audio stream and still supports holding).',
-      'globalKeys.skipped': 'These keys cannot be registered as system hotkeys (usually modifiers or keys Windows reserves); bind an F-key instead: {keys}',
+      'globalKeys.hotkeyHold': 'This mode uses Windows system hotkeys: only the keys you bind are subscribed, and the plugin never sees any other key. A hotkey reports press only, so it is press-once to start, press-again to stop; if you bind a lone modifier (the remote\'s right Ctrl, for example) the plugin instead asks Windows about that one key, so holding still works there and the key is not swallowed.',
+      'globalKeys.skipped': 'These keys cannot be used globally (neither a system hotkey nor a watchable modifier); bind an F-key instead: {keys}',
       'recordingKeys.recording': 'Recording…',
       'recordingKeys.transcribing': 'Transcribing…',
       'recordingKeys.error': 'Error: {message}',
@@ -3496,8 +3525,8 @@ window.__ModuleLoader__.load({
               type: 'checkbox',
               checked: keysState.hold,
               // System hotkeys have no release event, so holding cannot work
-              // while they are the input path.
-              disabled: globalState.enabled && globalState.mode === 'hotkeys',
+              // while they are the only input path; a watched modifier can.
+              disabled: globalState.enabled && globalState.mode === 'hotkeys' && !globalState.polled,
               onChange: (event) => { recordingKeys.setHold(event.target.checked) },
             }),
             say('recordingKeys.hold'),

@@ -509,3 +509,34 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
 - 小幫手原本在 watcher 執行緒呼叫 `DestroyWindow` 來關機，但跨執行緒 `DestroyWindow` **不會叫醒**
   主執行緒卡住的 `GetMessage`，結果 stdin 關掉後它照樣常駐。→ 改成
   `PostThreadMessage(mainThreadId, WM_QUIT, …)`。這個 bug 兩份 helper（C# 與 Python）都有。
+
+## 2026-12-02：遙控器那粒鍵「出邊感應唔到」——單獨修飾鍵永遠註冊唔到快捷鍵
+
+**症狀**
+
+- 面板綁好了錄音鍵（遙控器的右 Ctrl），DSH 裡面按得到，切去其他視窗就完全冇反應。
+- 宿主一直見到 `bound keys=0`：面板送來的綁定全部落在 `skipped`。
+
+**原因**
+
+- Windows 的系統快捷鍵一定要是 `MOD_* + 一個普通鍵`（`RegisterHotKey(hwnd, id, MOD_NOREPEAT, vk)`），
+  **單獨一粒 Ctrl／Shift 根本冇得註冊**。右 Ctrl 正好就係遙控器語音鍵，所以必然被
+  `virtualKeyFor()` 拒絕、必然收唔到。
+
+**解法：只查詢你綁定的那一粒鍵**
+
+- 面板照樣把綁定送上去；宿主先試 `virtualKeyFor()`（快捷鍵），失敗再試新增的
+  `pollVirtualKeyFor()`（修飾鍵 → 0xA0–0xA5、0x5B／0x5C）。
+- 後者用 stdin 指令 `watch <slot> <vk>`，小幫手只對那一粒鍵每 30 ms 查一次
+  `GetAsyncKeyState`，狀態有變就吐 `{"t":"hotkey",…,"down":true|false,"poll":true}`。
+  用 `SetTimer`／`WM_TIMER` 在同一個視窗執行緒做，冇額外執行緒，亦避開跨執行緒註冊的坑。
+- 有 key-up 之後，`hold`（按住說話）在 `watch` 路徑照樣成立：client 的 `recordingKeys.polled`
+  由事件帶落嚟，`hotkeyOnly` 只對真正冇 key-up 的快捷鍵生效。
+- **唔會吞鍵**：`GetAsyncKeyState` 只係問狀態，右 Ctrl 喺其他程式照用。
+
+**驗證**
+
+- 用 `keybd_event` 注入右 Ctrl（工具外殼要 High integrity 才注入得入），小幫手依次吐
+  `down:true` 與 `down:false`，`bound` 回覆帶 `poll:true`，關 stdin 後正常退出。
+- `test/key-map.test.js`、`test/global-key-bridge.test.js`、`test/global-key-routes.test.js`
+  都補了 `watch` 路徑的斷言。
