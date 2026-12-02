@@ -651,6 +651,66 @@ test('binding a recording key turns global keys on by default on Windows', async
   assert.equal(storage['dsh-stt-hant.global.keys'], undefined, 'the default is not persisted as a choice')
 })
 
+test('with global keys on, an untouched output setting points at the focused window', async () => {
+  const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }
+  const elements = []
+  const speech = createSpeech()
+  const { plugin } = loadSandbox({
+    storage,
+    speech,
+    reactRecords: elements,
+    reactEffects: true,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, running: true, recent: [], seq: 0 }) }),
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  panel.component({ t: (name) => name })
+  const outputSelect = elements.find(
+    (element) => element.type === 'select' && ['draft', 'focused'].includes(element.props?.value),
+  )
+  assert.ok(outputSelect, 'the output select is rendered')
+  assert.equal(outputSelect.props.value, 'focused', 'text follows the user to the focused window')
+})
+
+test('an explicit output choice is not overridden by the global-key default', async () => {
+  const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
+  const storage = {
+    'dsh-stt-hant.remote.start': JSON.stringify([key]),
+    'dsh-stt-hant.output.mode': 'draft',
+  }
+  const elements = []
+  const speech = createSpeech()
+  const { plugin } = loadSandbox({
+    storage,
+    speech,
+    reactRecords: elements,
+    reactEffects: true,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, running: true, recent: [], seq: 0 }) }),
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  panel.component({ t: (name) => name })
+  const outputSelect = elements.find(
+    (element) => element.type === 'select' && ['draft', 'focused'].includes(element.props?.value),
+  )
+  assert.equal(outputSelect.props.value, 'draft', 'the user’s choice wins')
+})
+
 test('an explicit “off” keeps global keys off even when a key is bound', async () => {
   const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
   const storage = {

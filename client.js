@@ -482,7 +482,9 @@ window.__ModuleLoader__.load({
       subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
       set(mode) {
         this.mode = mode === 'focused' ? 'focused' : 'draft'
-        store.write(STORAGE.outputMode, this.mode === 'focused' ? 'focused' : '')
+        // Store the explicit choice: '' now means "never chosen", which is what
+        // lets the focused-window default follow the global-key setting.
+        store.write(STORAGE.outputMode, this.mode)
         this.notify()
       },
     }
@@ -875,6 +877,14 @@ window.__ModuleLoader__.load({
           bindError: this.status?.bindError ?? null,
         }
       },
+    }
+
+    // With the recording keys already working in any app, the transcript has to
+    // land where the user is typing too; leaving it in a DSH draft behind the
+    // window is exactly the "I see the key, but no text" report. Only the
+    // untouched default moves — an explicit choice in the panel always wins.
+    if (store.read(STORAGE.outputMode, '') === '' && globalKeysRuntime.enabled) {
+      outputMode.mode = 'focused'
     }
 
     function notifyGlobalKeys() {
