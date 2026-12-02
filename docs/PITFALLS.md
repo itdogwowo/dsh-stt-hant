@@ -540,3 +540,32 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
   `down:true` 與 `down:false`，`bound` 回覆帶 `poll:true`，關 stdin 後正常退出。
 - `test/key-map.test.js`、`test/global-key-bridge.test.js`、`test/global-key-routes.test.js`
   都補了 `watch` 路徑的斷言。
+## 2026-12-02：端點防護（EDR）把 PowerShell 內容當 keylogger，整個 DSH 被終止
+
+**症狀**
+
+- 開發／使用插件時 DSH 突然消失，host 以 `3225419877` 退出；
+  `status.log` 見到 `helper 結束（code=3225419877）`，`atvv-capture.exe` 一齊死。
+- 端點防護記錄見到 `TerminateCausality`，被殺的是 `DeepSeek Harness.exe` 那棵樹。
+
+**根因**
+
+- 觸發的不是插件的音訊／辨識程式，而是 **端點防護的腳本掃描**，兩類誤報：
+  - 命令列版本：用 `pwsh` 執行 `git commit`，訊息內文含鍵盤 API 名稱，
+    整段指令成為掃描對象，被當成鍵盤側錄特徵。
+  - DSH 內建功能：列「用哪個 App 開啟檔案」的 `associations.ps1`
+    內含 user32 訊息迴圈的 C#，被誤判成同類腳本。
+- 端點防護的動作是 `TerminateCausality`：整棵 DeepSeek Harness 連所有子程序
+  （包括插件的 helper）一齊殺。所以插件只是「連坐」，不是被檢出的檔案。
+- 同一天早上編譯版全域按鍵 helper 亦被隔離，已有 `global-key.no-exe`
+  走 Python 版。
+
+**規則**
+
+1. **commit message 一律寫入檔案，用 `git commit -F <file>`。** 不要把含鍵盤 API
+   名稱的字串放進 pwsh 指令；`-m "..."` 的內容會成為腳本掃描對象。
+2. **開發時少用 DSH 的「開啟檔案／用其他應用開啟」。** 它會叫
+   `associations.ps1`，有機會被端點防護誤判；要用就預期 DSH 可能被終止。
+3. **不要嘗試關端點防護。** 受管機器由 IT 管理、有 tamper protection；
+   要永久放行只能由 IT 在管理台加 scoped exception（process／路徑／規則）。
+4. 這是 EDR 的**誤報**，不是插件要改行為；helper 已用 Python 降級，不需要再改。

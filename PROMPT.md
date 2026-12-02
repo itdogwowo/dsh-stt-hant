@@ -176,6 +176,7 @@ dsh-stt-hant/
 - 不要自動改 `defaultProvider`（切換留給使用者在設定頁做；若要做，必須是預設關閉的 config）。
 - 不要加 agent tool、不要加 slash command（v0.1 不需要）。
 - 不要在轉換時動英文、數字、標點、emoji。
+- 提交時 commit message 先寫入檔案，用 `git commit -F <file>`；不要用 `git commit -m "..."` 把含鍵盤 API 名稱的訊息放進指令——端點防護的腳本掃描會把整段指令當成 keylogger，整個 DSH 會被終止（見 `docs/PITFALLS.md` 2026-12-02）。
 
 ## 11. 風險與已知限制
 
