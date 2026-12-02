@@ -823,12 +823,34 @@ window.__ModuleLoader__.load({
     }
 
     // ── global recording keys ──
-    // The window listener only sees keys while DSH has focus. The host runs a
-    // Raw Input helper that reports every key the OS sees; these events are fed
-    // into the same matcher, and the window listener steps aside while the
-    // stream is live so one press never fires twice.
+    // The window listener only sees keys while DSH has focus. The host registers
+    // the bound keys as Windows system hotkeys, so the same press reaches this
+    // plugin from any app; these events feed the same matcher, and the window
+    // listener steps aside while the stream is live so one press never fires
+    // twice.
+    /**
+     * Whether global keys are on.
+     *
+     * '1'/'0' is the user's explicit choice. With no recorded choice, a bound
+     * recording key is taken as "this key should work from anywhere" on Windows:
+     * that is what the binding is for, and hotkey mode never reads the keyboard.
+     * macOS keeps the in-window behaviour until its helper exists.
+     */
+    function initialGlobalKeysEnabled() {
+      const stored = store.read(STORAGE.globalKeys, '')
+      if (stored === '1') return true
+      if (stored === '0') return false
+      const bound = recordingKeys.toggle.length > 0 || recordingKeys.stop.length > 0
+      if (!bound) return false
+      try {
+        return /Windows/i.test(navigator.userAgent)
+      } catch {
+        return false
+      }
+    }
+
     const globalKeysRuntime = {
-      enabled: store.read(STORAGE.globalKeys, '') === '1',
+      enabled: initialGlobalKeysEnabled(),
       status: null,
       error: null,
       stream: null,
@@ -1049,10 +1071,11 @@ window.__ModuleLoader__.load({
       return globalKeysRuntime.started
     }
 
-    /** Turn the global listener on or off, persisting the choice. */
+    /** Turn the global listener on or off, persisting the choice explicitly. */
     async function setGlobalKeysEnabled(enabled) {
       globalKeysRuntime.enabled = enabled === true
-      store.write(STORAGE.globalKeys, globalKeysRuntime.enabled ? '1' : '')
+      // '0' means "the user said no", which must survive the default-on rule.
+      store.write(STORAGE.globalKeys, globalKeysRuntime.enabled ? '1' : '0')
       notifyGlobalKeys()
       if (!globalKeysRuntime.enabled) {
         closeGlobalKeyStream()

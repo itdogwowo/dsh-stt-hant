@@ -275,7 +275,7 @@ test('disposers returned by the registration effects are callable', () => {
  * localStorage, window listeners and a fake speech namespace.
  * @returns the plugin factory plus the listeners the page installed.
  */
-function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource } = {}) {
+function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource, userAgent = '' } = {}) {
   let record
   const listeners = new Map()
   const window = {
@@ -298,7 +298,7 @@ function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchIm
   const sandbox = {
     window,
     document: { visibilityState: 'visible', hidden: false, addEventListener: () => {}, removeEventListener: () => {} },
-    navigator: { mediaDevices: { enumerateDevices: async () => [] } },
+    navigator: { userAgent, mediaDevices: { enumerateDevices: async () => [] } },
     performance: { now: () => Date.now() },
     fetch: fetchImpl,
     EventSource,
@@ -609,6 +609,76 @@ test('a global key from the host stream triggers the same recording path', async
   })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(speech.catalogCalls, baseline + 1, 'the same press is not handled twice')
+})
+
+test('binding a recording key turns global keys on by default on Windows', async () => {
+  const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }
+  const requests = []
+  const fetchImpl = async (path, init = {}) => {
+    requests.push({ url: String(path), method: init.method ?? 'GET' })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, mode: 'hotkeys', running: true, recent: [], seq: 0 }),
+    }
+  }
+  const speech = createSpeech()
+  const { plugin } = loadSandbox({
+    storage,
+    speech,
+    reactEffects: true,
+    fetchImpl,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  // The composer control is always mounted, so the switch must not be the only
+  // way in: a bound key is enough to start the helper.
+  const composer = state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  composer.component({ t: (name) => name, inputActions: { captureInsertion: () => null, insertText: () => true } })
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.ok(
+    requests.some((entry) => entry.url.includes('/stt-hant/keys/start')),
+    'the helper starts without opening the panel',
+  )
+  assert.equal(storage['dsh-stt-hant.global.keys'], undefined, 'the default is not persisted as a choice')
+})
+
+test('an explicit “off” keeps global keys off even when a key is bound', async () => {
+  const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
+  const storage = {
+    'dsh-stt-hant.remote.start': JSON.stringify([key]),
+    'dsh-stt-hant.global.keys': '0',
+  }
+  const requests = []
+  const fetchImpl = async (path) => {
+    requests.push({ url: String(path) })
+    return { ok: true, status: 200, json: async () => ({ ok: true, running: true, recent: [], seq: 0 }) }
+  }
+  const speech = createSpeech()
+  const { plugin } = loadSandbox({ storage, speech, reactEffects: true, fetchImpl, userAgent: 'Mozilla/5.0 (Windows NT 10.0)' })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const composer = state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  composer.component({ t: (name) => name, inputActions: { captureInsertion: () => null, insertText: () => true } })
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.ok(
+    !requests.some((entry) => entry.url.includes('/stt-hant/keys/start')),
+    'an explicit off is honoured',
+  )
 })
 
 test('every stt- class the components use is defined in the stylesheet', () => {
