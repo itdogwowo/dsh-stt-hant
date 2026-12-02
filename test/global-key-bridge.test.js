@@ -7,7 +7,9 @@ import {
   globalKeySupportFor,
   normalizeLaunch,
   parseHelperLine,
+  preferScriptedRuntime,
   provisionScriptedHelper,
+  quarantineMarkerPath,
 } from '../lib/global-key-bridge.js'
 
 /**
@@ -41,6 +43,9 @@ function createBridge(overrides = {}) {
     // No failover unless a test asks for it: otherwise the real provisioning
     // would go looking for a Python on the machine running the tests.
     provisionFallback: async () => null,
+    // Tests must not depend on (or create) the real quarantine marker.
+    preferScripted: () => false,
+    rememberQuarantine: async () => {},
     spawn: () => child,
     log: () => {},
     ...overrides.options,
@@ -144,6 +149,8 @@ test('a compiled helper killed at launch fails over to the scripted helper', asy
     cacheDir: 'C:\\tmp\\cache',
     provision: async () => 'C:\\cache\\global-key.exe',
     provisionFallback: async () => ({ command: 'C:\\Python\\python.exe', args: ['-u', 'global-key.py'], runtime: 'python' }),
+    preferScripted: () => false,
+    rememberQuarantine: async () => {},
     spawn: (command, args) => {
       spawned.push({ command, args })
       return children.shift()
@@ -176,6 +183,8 @@ test('failing over happens once, and a second death is reported as an error', as
       fallbackCalls += 1
       return { command: 'C:\\Python\\python.exe', args: [], runtime: 'python' }
     },
+    preferScripted: () => false,
+    rememberQuarantine: async () => {},
     spawn: () => children.shift(),
     log: () => {},
   })
@@ -279,6 +288,7 @@ test('the helper is started in hotkey mode, which never sees other keys', async 
     platform: 'win32',
     cacheDir: 'C:\\tmp\\cache',
     provision: async () => 'C:\\cache\\global-key.exe',
+    preferScripted: () => false,
     spawn: (command, args) => {
       spawned.push({ command, args })
       return child
@@ -339,6 +349,63 @@ test('a key Windows refuses to register is reported, not silently dropped', asyn
   assert.deepEqual(status.bindings, [])
   assert.match(status.bindError, /1409/)
   assert.match(status.bindError, /佔用/)
+})
+
+test('after a quarantine the next start never launches an executable again', async () => {
+  let provisioned = 0
+  const spawned = []
+  const child = createFakeChild()
+  const bridge = createGlobalKeyBridge({
+    platform: 'win32',
+    cacheDir: 'C:\\tmp\\cache',
+    provision: async () => {
+      provisioned += 1
+      return 'C:\\cache\\global-key.exe'
+    },
+    provisionFallback: async () => ({ command: 'C:\\Python\\python.exe', args: ['-u', 'x.py'], runtime: 'python' }),
+    preferScripted: () => true,
+    spawn: (command, args) => {
+      spawned.push({ command, args })
+      return child
+    },
+    log: () => {},
+  })
+  await bridge.start()
+  assert.equal(provisioned, 0, 'the compiled helper is not even compiled')
+  assert.deepEqual(spawned[0].args, ['-u', 'x.py', '--hotkeys'])
+  assert.equal(bridge.status().runtime, 'python')
+})
+
+test('a compiled helper that dies at launch is remembered for later starts', async () => {
+  const remembered = []
+  const first = createFakeChild()
+  const second = createFakeChild()
+  const children = [first, second]
+  const bridge = createGlobalKeyBridge({
+    platform: 'win32',
+    cacheDir: 'C:\\tmp\\cache',
+    provision: async () => 'C:\\cache\\global-key.exe',
+    provisionFallback: async () => ({ command: 'python.exe', args: [], runtime: 'python' }),
+    preferScripted: () => false,
+    rememberQuarantine: async (death) => { remembered.push(death) },
+    spawn: () => children.shift(),
+    log: () => {},
+  })
+  await bridge.start()
+  first.emit('close', 1)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(remembered.length, 1, 'the marker is written once the scripted helper works')
+})
+
+test('the runtime can be forced, and the marker path is stable', () => {
+  const script = { DSH_STT_HANT_GLOBAL_KEY_RUNTIME: 'script' }
+  const exe = { DSH_STT_HANT_GLOBAL_KEY_RUNTIME: 'exe' }
+  assert.equal(preferScriptedRuntime({ env: script, cacheDir: 'C:\\c', exists: () => false }), true)
+  assert.equal(preferScriptedRuntime({ env: exe, cacheDir: 'C:\\c', exists: () => true }), false)
+  const marker = quarantineMarkerPath('C:\\c')
+  assert.match(marker, /global-key\.no-exe$/)
+  assert.equal(preferScriptedRuntime({ env: {}, cacheDir: 'C:\\c', exists: (path) => path === marker }), true)
+  assert.equal(preferScriptedRuntime({ env: {}, cacheDir: 'C:\\c', exists: () => false }), false)
 })
 
 test('helper noise is ignored and only JSON lines count', () => {

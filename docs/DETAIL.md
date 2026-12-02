@@ -103,6 +103,7 @@
 - **快捷鍵會吞掉那顆鍵**：註冊後其他程式收不到它，所以請綁 F 鍵。綁一般字母會令該字母在整個系統打不出來；面板會擋（`skipped`）單獨的修飾鍵（左右 Ctrl／Shift 這類不能當快捷鍵）。
 - **管理員權限的視窗**：快捷鍵是全域的，這條限制在 hotkey 模式下不存在。
 - **端點防護**：編譯版 exe 仍可能被當成 keylogger 隔離（見 `docs/PITFALLS.md`）。宿主會自動降級到 Python 版；若連 Python 都沒有，面板會寫出原因。
+- **不要重複試 exe**：第一次降級成功後，宿主會在 cache 目錄寫 `global-key.no-exe` 標記，之後每次啟動直接走 Python，不再編譯、不再啟動任何執行檔。`DSH_STT_HANT_GLOBAL_KEY_RUNTIME=script` 亦可強制腳本版（`=exe` 則強制執行檔）；`DSH_STT_HANT_PYTHON` 指定解譯器。
 - **macOS 未支援**：要「輸入監控／輔助使用」權限，排在最後。
 
 ### 遙控器自己的麥克風（ATVV）
