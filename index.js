@@ -21,7 +21,7 @@ import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
 import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.17.0'
+export const HOST_VERSION = '0.18.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']

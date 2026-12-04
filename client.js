@@ -22,9 +22,11 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.17.0'
+    const PLUGIN_VERSION = '0.18.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
+    /** Plain-language name of each variant: the codes are an implementation detail. */
+    const REGION_LABELS = { s2hk: 'region.hk', s2twp: 'region.tw', s2tw: 'region.twGlyph', s2t: 'region.glyph' }
     const KEY_NAMES = {
       62: '語音', 40: 'OK', 82: '上', 81: '下', 80: '左', 79: '右', 74: 'Home',
       101: '選單', 53: 'TV', 102: '電源', 241: '返回', 128: '音量＋', 129: '音量－',
@@ -46,6 +48,7 @@ window.__ModuleLoader__.load({
       outputMode: 'dsh-stt-hant.output.mode',
       remoteMic: 'dsh-stt-hant.remoteMic',
       globalKeys: 'dsh-stt-hant.global.keys',
+      tab: 'dsh-stt-hant.tab',
     }
 
     /** The v0.1 single hold-to-talk key, migrated into the unified key set. */
@@ -1144,20 +1147,24 @@ window.__ModuleLoader__.load({
     // users, so its own console copy is Traditional even when DSH runs zh-CN.
     const zh = {
       'panel.title': '語音輸入',
-      'panel.subtitle': '麥克風・遙控器・語音辨識・繁體轉換',
-      'panel.intro': '由上而下就是完整的一條路：① 揀麥克風 ② 綁錄音鍵 ③ 揀文字去哪裡，之後就是按鍵講話。下面的「辨識與繁體」和「遙控器」是設定項，改一次就長期有效。',
-      'panel.step.mic': '麥克風',
-      'panel.step.keys': '錄音按鍵',
-      'panel.step.output': '輸出',
-      'panel.step.recognizer': '辨識與繁體',
-      'panel.step.remote': '遙控器（選配）',
+      'panel.subtitle': '麥克風、錄音鍵、輸出、辨識與繁體——三個分頁各自管好。',
+      'tab.aria': '面板分頁',
+      'tab.use': '使用',
+      'tab.settings': '設定',
+      'tab.advanced': '進階',
+      'summary.title': '目前設定',
+      'summary.mic': '麥克風',
+      'summary.keys': '錄音鍵',
+      'summary.output': '輸出',
+      'summary.region': '地區',
+      'summary.jump': '前往「{area}」設定',
+      'use.title': '測試錄音',
+      'use.hint': '用目前的麥克風錄一段；結果只顯示在這裡，不會插入草稿。',
+      'use.noKeyHint': '還沒有錄音鍵：綁一顆 F 鍵（或遙控器鍵），就可以按鍵講話。',
+      'use.bindKey': '去綁錄音鍵',
+      'settings.changeMic': '更換',
       'panel.diagnostics': '診斷：最近收到的按鍵',
-      'panel.flow.mic': '麥克風',
-      'panel.flow.keys': '錄音鍵',
-      'panel.flow.output': '輸出',
       'panel.flow.noKey': '未綁定',
-      'panel.flow.hint': '按 {key} 開始講話，再按一次停止；辨識完的文字會送到上面第 ③ 步選的地方。',
-      'panel.flow.hintNoKey': '第 ② 步綁一顆錄音鍵，就可以開始講話。',
       'panel.refresh': '重新整理',
       'panel.status.connected': '語音服務已連線',
       'panel.status.connecting': '正在連線語音服務…',
@@ -1169,14 +1176,15 @@ window.__ModuleLoader__.load({
       'panel.noProviders': '目前沒有可用的識別服務。',
       'panel.crash': '語音輸入面板發生錯誤',
       'panel.crashHint': '請重新載入頁面；若持續發生，請把下面這段訊息附在回報裡。',
-      'panel.footnote': '辨識固定用本機 SenseVoice；繁體轉換是之後獨立的一步，可在「繁體轉換」卡即時改。',
+      'panel.footnote': '辨識固定用本機 SenseVoice；繁體轉換是之後獨立的一步，可在設定分頁的「繁體轉換」即時改。',
 
       'section.providers': '識別服務',
       'section.convert': '繁體轉換',
-      'convert.hint': '辨識先出文字，再按這裡的設定轉成繁體；改了即時生效，會套用到面板、遙控器麥克風與內建「SenseVoice（繁體）」provider。',
+      'convert.hint': '辨識先出簡體，再按這裡轉成繁體；改了即時生效，面板、遙控器麥克風與內建「SenseVoice（繁體）」都會跟。',
       'convert.enable': '啟用繁體轉換',
-      'convert.variant': '轉換變體',
+      'convert.toggleLabel': '轉換',
       'convert.glossary': '詞表（{ "簡體/繁體": "譯法" }，轉換後最長匹配）',
+      'convert.more': '詞表（選用）',
       'convert.save': '儲存詞表',
       'convert.saved': '已儲存',
       'convert.error': '轉換設定錯誤：',
@@ -1185,36 +1193,49 @@ window.__ModuleLoader__.load({
       'convert.variant.s2twp': '台灣（s2twp）',
       'convert.variant.s2tw': '台灣字形（s2tw）',
       'convert.variant.s2t': '僅字形（s2t）',
+      'region.label': '地區',
+      'region.hk': '香港',
+      'region.tw': '台灣',
+      'region.twGlyph': '台灣字形',
+      'region.glyph': '僅字形',
+      'region.note.s2hk': '軟件、打印機、影片',
+      'region.note.s2twp': '軟體、印表機、影片',
+      'region.note.s2tw': '只轉字形，不改用語',
+      'region.note.s2t': '逐字轉，不改用語',
       'section.providersHint': '選一個作為預設；選取會寫入 DSH 的語音設定。',
-      'section.recorder': '麥克風與試錄',
       'output.title': '輸出',
       'output.hint': '辨識完的文字去哪裡：插入 DSH 對話草稿，或直接貼到你當時正在用的視窗。',
-      'output.globalDraftHint': '全域按鍵開著，但輸出是「插入 DSH 草稿」：你在其他視窗錄音時，文字仍然會進 DSH 草稿。想直接貼進正在用的視窗，把上面改成「貼到前景視窗」。',
+      'output.copyLabel': '複製',
+      'output.globalDraftHint': '全域按鍵開著，但輸出是「插入 DSH 草稿」：你在其他視窗錄音時，文字仍然會進 DSH 草稿。想直接貼進正在用的視窗，把這裡改成「貼到前景視窗」。',
       'recordingKeys.title': '錄音按鍵（麥克風）',
-      'recordingKeys.hint': '這裡的按鍵用下面「測試錄音」選的麥克風錄音，放開就辨識並插入草稿。鍵盤和遙控器都通：遙控器的按鍵對系統來說就是鍵盤按鍵。',
+      'recordingKeys.hint': '開始／停止、停止兩列；每列可綁鍵盤和遙控器各一顆，兩顆都會觸發。',
       'recordingKeys.device': '收音設備：{device}',
-      'recordingKeys.deviceHint': '要換麥克風，用上面的「麥克風與試錄」卡；錄音按鍵會跟著換。',
+      'recordingKeys.deviceHint': '錄音鍵會用「使用」分頁選的麥克風；要換就在那裡換。',
       'recordingKeys.ready': '錄音按鍵已設定',
       'recordingKeys.idle': '尚未設定錄音按鍵',
       'recordingKeys.toggle': '開始／停止',
       'recordingKeys.stop': '停止（錄音中）',
-      'recordingKeys.hold': '按住說話（放開停止）',
+      'recordingKeys.hold': '按住說話',
+      'recordingKeys.holdEnable': '啟用（放開就停止）',
       'recordingKeys.holdHint': '關閉時是切換：按一下開始、再按一下停止。',
       'recordingKeys.stopHint': '「停止（錄音中）」只會停止錄音，不會開始錄音。',
       'recordingKeys.pressNow': '正在等按鍵：請按一下鍵盤或遙控器上想用的按鍵（按 Esc 取消）。',
       'recordingKeys.listening': '請按鍵…',
       'recordingKeys.conflict': '兩列綁了同一個鍵：「開始／停止」會優先。',
-      'recordingKeys.oneSet': '每一列可以綁兩顆鍵：一顆鍵盤用、一顆遙控器用，兩顆都會觸發。不需要先綁定遙控器；建議用 F 鍵（鍵盤）和遙控器自己的按鍵，避免和打字衝突。遙控器那顆語音鍵請綁在下面的「遙控器麥克風（ATVV）」卡，讓它用遙控器自己的麥克風收音。',
+      'recordingKeys.more': '關於這幾顆鍵',
+      'recordingKeys.oneSet': '每一列可以綁兩顆鍵：一顆鍵盤用、一顆遙控器用，兩顆都會觸發。不需要先綁定遙控器；建議用 F 鍵（鍵盤）和遙控器自己的按鍵，避免和打字衝突。遙控器那顆語音鍵請綁在「進階 → 遙控器麥克風」卡，讓它用遙控器自己的麥克風收音。',
       'recordingKeys.addKey': '再綁一顆',
       'recordingKeys.removeKey': '移除 {key}',
       'recordingKeys.modifier': '單獨一顆修飾鍵也綁得到（遙控器的語音鍵通常就是右 Ctrl）；綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。',
       'recordingKeys.remote': '遙控器只是另一把鍵盤：配對後它的按鍵會送到這個視窗。視窗要有焦點；媒體鍵可能被系統先截走。',
-      'globalKeys.toggle': 'DSH 沒焦點時也收得到（全域按鍵）',
+      'globalKeys.label': '全域按鍵',
+      'globalKeys.toggle': 'DSH 沒焦點時也收得到',
       'globalKeys.off': '全域按鍵：關',
       'globalKeys.on': '全域按鍵：開',
       'globalKeys.starting': '全域按鍵：啟動中…',
       'globalKeys.error': '全域按鍵：錯誤',
-      'globalKeys.hint': '打開後，錄音鍵在整個系統都有效——你正在用記事本、瀏覽器、終端機都可以按。插件只訂閱你綁定的鍵，沒有綁的按鍵它一個都看不到，打字照常。',
+      'globalKeys.hint': '打開後，錄音鍵在整個系統都有效；插件只訂閱你綁定的鍵，其他按鍵它一個都看不到，打字照常。',
+      'globalKeys.more': '全域按鍵的限制',
       'globalKeys.limit': '限制：快捷鍵會吞掉你綁定的那個鍵（其他程式收不到），所以請綁 F 鍵；綁字母會令該字母在整個系統打不出來。macOS 要「輸入監控」權限，暫時未支援。',
       'globalKeys.hotkeyHold': '這個模式用 Windows 系統快捷鍵：只訂閱你綁定的鍵，其他按鍵插件完全看不到。快捷鍵只有「按下」沒有放開，所以按一下開始、再按一下結束；但若你綁的是修飾鍵（例如遙控器那粒右 Ctrl），插件只會查詢那一粒鍵的狀態，仍然支援按住說話，也不會吞掉按鍵。',
       'globalKeys.skipped': '以下鍵未能全域使用（既不是系統快捷鍵，也不是可查詢的修飾鍵），請改綁 F 鍵：{keys}',
@@ -1231,8 +1252,9 @@ window.__ModuleLoader__.load({
       'recordingKeys.injectCountdown': '{seconds} 秒後貼到前景視窗，現在切過去…',
       'recordingKeys.injected': '已貼到前景視窗',
       'recordingKeys.injectFailed': '注入失敗：',
-      'recordingKeys.injectEmpty': '先用上面的「麥克風與試錄」錄一段，才有文字可以注入。',
-      'recordingKeys.injectHint': '測試注入不會經過錄音鍵：它把上面「繁體結果」的文字貼到前景視窗，用來確認原生小幫手在你的電腦上能運作。',
+      'recordingKeys.injectEmpty': '先在「使用」分頁的測試錄音錄一段，才有文字可以注入。',
+      'recordingKeys.injectHint': '測試注入不會經過錄音鍵：它把上次「繁體結果」的文字貼到前景視窗，用來確認原生小幫手在你的電腦上能運作。',
+      'diagnostics.hint': '這裡只放「為什麼按鍵沒反應」的線索，平常不用開。',
 
       'provider.local': '本機',
       'provider.cloud': '雲端',
@@ -1300,8 +1322,6 @@ window.__ModuleLoader__.load({
       'record.notReady': '這個識別服務尚未準備好：先在上方下載模型，或改選另一個服務。',
       'record.tooLarge': '錄音超過服務限制，請縮短後重試。',
       'record.limit': '最長 {max} 秒',
-      'record.readyHint': '錄音完成後，結果會顯示在下方，可複製或播放。',
-
       'result.hant': '繁體結果',
       'result.transcript': '辨識結果',
       'result.raw': '簡體原文',
@@ -1334,7 +1354,7 @@ window.__ModuleLoader__.load({
       'remoteVoice.tip': '收音設備：{device}｜錄音鍵：{key}｜遙控器：{remote}。點擊開啟面板。',
       'remoteMic.noRemote': '沒有遙控器也可以用：① 在「錄音按鍵」設定一組鍵，用鍵盤或遙控器按都可以，會用目前的麥克風錄音並插入草稿；② 在「識別服務」選 SenseVoice（繁體），內建麥克風按鈕就輸出繁體；③ 用「測試錄音」卡測試整條流程。',
       'binding.title': '遙控器綁定',
-      'binding.hint': '先在系統藍牙設定配對遙控器（macOS：系統設定 → 藍牙；Windows：設定 → 藍牙與裝置），然後在這裡綁定；綁定只用來啟用遙控器自己的麥克風，「錄音按鍵」不需要綁定。',
+      'binding.hint': '先在系統藍牙設定配對，再在這裡綁定；只有遙控器自己的麥克風需要綁定，錄音鍵不用。',
       'binding.scan': '掃描已配對的遙控器',
       'binding.scanning': '掃描中…',
       'binding.bind': '綁定',
@@ -1342,9 +1362,9 @@ window.__ModuleLoader__.load({
       'binding.bound': '已綁定：{name}（{serial}）',
       'binding.empty': '找不到遙控器：請確認系統藍牙已連上「小米藍牙語音遙控器」，再按掃描。',
       'binding.pro2Only': '暫時只支援「小米藍牙語音遙控器 2 Pro」（RC003），其他型號稍後支援。',
-      'remoteMic.notBound': '遙控器麥克風需要先綁定遙控器；只用一般麥克風的話不需要理它，用上面的「錄音按鍵」即可。',
+      'remoteMic.notBound': '遙控器麥克風需要先綁定遙控器；只用一般麥克風的話不需要理它。',
       'remoteMic.title': '遙控器麥克風（ATVV）',
-      'remoteMic.hint': '不裝任何 App：插件第一次使用時用系統內建工具鏈編譯一支小幫手（macOS 用 Swift，Windows 用 csc），直接從遙控器收音，按住語音鍵講、放開就出結果。',
+      'remoteMic.hint': '不裝任何 App：第一次使用時用系統內建工具鏈編譯一支小幫手，直接從遙控器收音。',
       'remoteMic.enable': '啟用',
       'remoteMic.disable': '停止',
       'remoteMic.idle': '未啟動',
@@ -1372,12 +1392,8 @@ window.__ModuleLoader__.load({
       'keys.none': '（不處理）',
       'keys.action.panel': '開啟插件面板',
       'keys.action.last': '插入上次辨識結果',
-      'legend.success': '綠：已連線／可用',
-      'legend.warn': '黃：準備中／重新連線',
-      'legend.error': '紅：錯誤，需處理',
-      'legend.muted': '灰：待機／未啟用',
       'remoteMic.warm': '預熱模型',
-      'panel.version': 'v{version}',
+      'advanced.about': '關於',
       'panel.version.host': 'client v{client} · host v{host}',
       'panel.version.mismatch': '版本不一致：請重新載入頁面，或重新載入插件。',
 
@@ -1396,20 +1412,24 @@ window.__ModuleLoader__.load({
     /** English dictionary; mirrors the key set of `zh` exactly (a test enforces it). */
     const en = {
       'panel.title': 'Traditional Chinese voice',
-      'panel.subtitle': 'Microphone · remote · recognition · Traditional conversion',
-      'panel.intro': 'Top to bottom is the whole path: ① pick a microphone, ② bind a recording key, ③ choose where the text goes — then just press the key and speak. “Recognizers and conversion” and “Remote” below are settings you change once.',
-      'panel.step.mic': 'Microphone',
-      'panel.step.keys': 'Recording keys',
-      'panel.step.output': 'Output',
-      'panel.step.recognizer': 'Recognizers and conversion',
-      'panel.step.remote': 'Remote (optional)',
+      'panel.subtitle': 'Microphone, recording keys, output, recognition and Traditional — three calm sections.',
+      'tab.aria': 'Panel sections',
+      'tab.use': 'Use',
+      'tab.settings': 'Settings',
+      'tab.advanced': 'Advanced',
+      'summary.title': 'Current setup',
+      'summary.mic': 'Microphone',
+      'summary.keys': 'Recording key',
+      'summary.output': 'Output',
+      'summary.region': 'Region',
+      'summary.jump': 'Go to {area} settings',
+      'use.title': 'Test recording',
+      'use.hint': 'Record a sample with the selected microphone; the result stays here and is not inserted into the draft.',
+      'use.noKeyHint': 'No recording key yet: bind an F-key (or the remote button) and you can start talking.',
+      'use.bindKey': 'Bind a recording key',
+      'settings.changeMic': 'Change',
       'panel.diagnostics': 'Diagnostics: recent keys',
-      'panel.flow.mic': 'Microphone',
-      'panel.flow.keys': 'Recording key',
-      'panel.flow.output': 'Output',
       'panel.flow.noKey': 'not bound',
-      'panel.flow.hint': 'Press {key} to start talking and again to stop; the transcript goes to what step ③ selects.',
-      'panel.flow.hintNoKey': 'Bind a recording key in step ② and you can start talking.',
       'panel.refresh': 'Refresh',
       'panel.status.connected': 'Speech service connected',
       'panel.status.connecting': 'Connecting to the speech service…',
@@ -1421,14 +1441,15 @@ window.__ModuleLoader__.load({
       'panel.noProviders': 'No recognizer is available yet.',
       'panel.crash': 'The Traditional Chinese panel crashed',
       'panel.crashHint': 'Reload the page; if it keeps happening, include the message below in a report.',
-      'panel.footnote': 'Recognition always uses the local SenseVoice model; the Traditional conversion is a separate step configured in the card above, with immediate effect.',
+      'panel.footnote': 'Recognition always uses the local SenseVoice model; the Traditional conversion is a separate step configured under Settings, with immediate effect.',
 
       'section.providers': 'Recognizers',
       'section.convert': 'Traditional conversion',
-      'convert.hint': 'Recognition produces plain text first; this step turns it into Traditional Chinese. Changes apply immediately to the console, the remote microphone and the built-in “SenseVoice（繁體）” provider.',
+      'convert.hint': 'Recognition produces Simplified text first; this step turns it into Traditional. Changes apply immediately to the console, the remote microphone and the built-in “SenseVoice（繁體）” provider.',
       'convert.enable': 'Enable conversion',
-      'convert.variant': 'Variant',
+      'convert.toggleLabel': 'Conversion',
       'convert.glossary': 'Glossary ({ "simplified/traditional": "replacement" }, matched after conversion)',
+      'convert.more': 'Glossary (optional)',
       'convert.save': 'Save glossary',
       'convert.saved': 'Saved',
       'convert.error': 'Conversion settings error: ',
@@ -1437,36 +1458,49 @@ window.__ModuleLoader__.load({
       'convert.variant.s2twp': 'Taiwan (s2twp)',
       'convert.variant.s2tw': 'Taiwan characters (s2tw)',
       'convert.variant.s2t': 'Characters only (s2t)',
+      'region.label': 'Region',
+      'region.hk': 'Hong Kong',
+      'region.tw': 'Taiwan',
+      'region.twGlyph': 'Taiwan glyphs',
+      'region.glyph': 'Glyphs only',
+      'region.note.s2hk': 'software, printer, video',
+      'region.note.s2twp': 'software, printer, video',
+      'region.note.s2tw': 'characters only, wording kept',
+      'region.note.s2t': 'character by character, wording kept',
       'section.providersHint': 'Pick one as the default; the choice is written to the DSH speech settings.',
-      'section.recorder': 'Microphone and test recording',
       'output.title': 'Output',
       'output.hint': 'Where the finished text goes: into the DSH draft, or straight into the window you are using.',
-      'output.globalDraftHint': 'Global keys are on but the output is “insert into the DSH draft”: dictating from another window still fills the DSH draft. To type into the window you are actually using, switch the output above to “paste into the focused window”.',
+      'output.copyLabel': 'Copy',
+      'output.globalDraftHint': 'Global keys are on but the output is “insert into the DSH draft”: dictating from another window still fills the DSH draft. To type into the window you are actually using, switch the output here to “paste into the focused window”.',
       'recordingKeys.title': 'Recording keys (microphone)',
       'recordingKeys.hint': 'These keys record with the microphone chosen under “Test recording” below and insert the transcript on release. The keyboard and the remote both work: the remote’s buttons are ordinary keyboard events to the system.',
       'recordingKeys.device': 'Input device: {device}',
-      'recordingKeys.deviceHint': 'Change the microphone in the “Microphone and test recording” card above; the recording keys follow it.',
+      'recordingKeys.deviceHint': 'The keys record with the microphone chosen in the Use tab; change it there.',
       'recordingKeys.ready': 'Recording keys set',
       'recordingKeys.idle': 'No recording key yet',
       'recordingKeys.toggle': 'Start and stop',
       'recordingKeys.stop': 'Stop while recording',
-      'recordingKeys.hold': 'Push to talk (release to stop)',
+      'recordingKeys.hold': 'Push to talk',
+      'recordingKeys.holdEnable': 'Enabled (release to stop)',
       'recordingKeys.holdHint': 'Off means toggle: press once to start, again to stop.',
       'recordingKeys.stopHint': '“Stop while recording” only stops a recording; it never starts one.',
       'recordingKeys.pressNow': 'Waiting for a key: press the key you want on the keyboard or the remote (Esc cancels).',
       'recordingKeys.listening': 'Press a key…',
       'recordingKeys.conflict': 'Both rows are bound to the same key; “Start and stop” wins.',
-      'recordingKeys.oneSet': 'Each row takes two keys: one for the keyboard and one for the remote, and either one triggers. No remote binding is required; prefer an F-key for the keyboard and the remote’s own button, so typing stays unaffected. Bind the remote’s voice button in the “Remote microphone (ATVV)” card below so it records from the remote’s own microphone.',
+      'recordingKeys.more': 'About these keys',
+      'recordingKeys.oneSet': 'Each row takes two keys: one for the keyboard and one for the remote, and either one triggers. No remote binding is required; prefer an F-key for the keyboard and the remote’s own button, so typing stays unaffected. Bind the remote’s voice button in Advanced → Remote microphone so it records from the remote’s own microphone.',
       'recordingKeys.addKey': 'Bind another',
       'recordingKeys.removeKey': 'Remove {key}',
       'recordingKeys.modifier': 'A lone modifier key can be bound too (the remote’s voice button is usually right Ctrl); bind the right-hand one, since the left-hand Ctrl/Shift collides with system shortcuts.',
       'recordingKeys.remote': 'The remote is just another keyboard: once paired, its buttons reach this window. The window must be focused; media keys may be consumed by the system first.',
-      'globalKeys.toggle': 'Work while DSH is not focused (global keys)',
+      'globalKeys.label': 'Global keys',
+      'globalKeys.toggle': 'Work while DSH is not focused',
       'globalKeys.off': 'Global keys: off',
       'globalKeys.on': 'Global keys: on',
       'globalKeys.starting': 'Global keys: starting…',
       'globalKeys.error': 'Global keys: error',
-      'globalKeys.hint': 'With this on the recording keys work system-wide — in Notepad, a browser, a terminal. The plugin only subscribes to the keys you bind, so it never sees any other key and typing is unaffected.',
+      'globalKeys.hint': 'With this on the recording keys work system-wide; the plugin only subscribes to the keys you bind, so it never sees any other key and typing is unaffected.',
+      'globalKeys.more': 'Global-key limits',
       'globalKeys.limit': 'Limits: the hotkey swallows the key it binds (other programs never see it), so bind an F-key; binding a letter makes that letter unusable system-wide. macOS needs the Input Monitoring permission and is not supported yet.',
       'globalKeys.hotkeyHold': 'This mode uses Windows system hotkeys: only the keys you bind are subscribed, and the plugin never sees any other key. A hotkey reports press only, so it is press-once to start, press-again to stop; if you bind a lone modifier (the remote\'s right Ctrl, for example) the plugin instead asks Windows about that one key, so holding still works there and the key is not swallowed.',
       'globalKeys.skipped': 'These keys cannot be used globally (neither a system hotkey nor a watchable modifier); bind an F-key instead: {keys}',
@@ -1483,8 +1517,9 @@ window.__ModuleLoader__.load({
       'recordingKeys.injectCountdown': 'Typing into the focused window in {seconds}s — switch now…',
       'recordingKeys.injected': 'Typed into the focused window',
       'recordingKeys.injectFailed': 'Injection failed: ',
-      'recordingKeys.injectEmpty': 'Record something in “Microphone and test recording” above; there is no text to inject yet.',
-      'recordingKeys.injectHint': 'Test injection bypasses the recording keys: it types the result above into the focused window, which proves the native helper works on this machine.',
+      'recordingKeys.injectEmpty': 'Record something in the Use tab first; there is no text to inject yet.',
+      'recordingKeys.injectHint': 'Test injection bypasses the recording keys: it types the last result into the focused window, which proves the native helper works on this machine.',
+      'diagnostics.hint': 'Only the clues for “why did my key not fire”; you rarely need this.',
 
       'provider.local': 'On this machine',
       'provider.cloud': 'Cloud',
@@ -1552,8 +1587,6 @@ window.__ModuleLoader__.load({
       'record.notReady': 'This recognizer is not ready yet: download its model above, or choose another service.',
       'record.tooLarge': 'The recording exceeds the service limit; record a shorter sample.',
       'record.limit': 'Up to {max} seconds',
-      'record.readyHint': 'After a recording, the results appear below and can be copied or played back.',
-
       'result.hant': 'Traditional text',
       'result.transcript': 'Transcript',
       'result.raw': 'Simplified source',
@@ -1586,7 +1619,7 @@ window.__ModuleLoader__.load({
       'remoteVoice.tip': 'Input device: {device} | Recording key: {key} | Remote: {remote}. Click to open the console.',
       'remoteMic.noRemote': 'No remote? You can still use this plugin: (1) set a key under “Recording keys” and press it on the keyboard or the remote; it records with the current microphone and inserts the transcript; (2) pick SenseVoice（繁體） under “Recognizers” and the built-in voice input returns Traditional Chinese; (3) use the “Test recording” card to try the whole chain.',
       'binding.title': 'Remote binding',
-      'binding.hint': 'Pair the remote in the system Bluetooth settings first (macOS: System Settings → Bluetooth; Windows: Settings → Bluetooth & devices), then bind it here. Binding only enables the remote’s own microphone; the “Recording keys” do not need a binding.',
+      'binding.hint': 'Pair the remote in the system Bluetooth settings, then bind it here; only the remote’s own microphone needs a binding, not the recording keys.',
       'binding.scan': 'Scan paired remotes',
       'binding.scanning': 'Scanning…',
       'binding.bind': 'Bind',
@@ -1594,9 +1627,9 @@ window.__ModuleLoader__.load({
       'binding.bound': 'Bound: {name} ({serial})',
       'binding.empty': 'No remote found: connect “Xiaomi Bluetooth Voice Remote” in the system Bluetooth settings, then scan again.',
       'binding.pro2Only': 'Only the Xiaomi Bluetooth Voice Remote 2 Pro (RC003) is supported for now; other models come later.',
-      'remoteMic.notBound': 'The remote microphone needs a bound remote; if you only use a normal microphone, ignore this and use “Recording keys” above.',
+      'remoteMic.notBound': 'The remote microphone needs a bound remote; if you only use a normal microphone, ignore this.',
       'remoteMic.title': 'Remote microphone (ATVV)',
-      'remoteMic.hint': 'No app to install: on first use the plugin compiles a small helper with the built-in toolchain (Swift on macOS, csc on Windows) and records from the remote itself. Hold the voice key, speak, release.',
+      'remoteMic.hint': 'No app to install: on first use the plugin compiles a small helper with the built-in toolchain and records from the remote itself.',
       'remoteMic.enable': 'Enable',
       'remoteMic.disable': 'Stop',
       'remoteMic.idle': 'Not started',
@@ -1624,12 +1657,8 @@ window.__ModuleLoader__.load({
       'keys.none': '(ignored)',
       'keys.action.panel': 'Open the panel',
       'keys.action.last': 'Insert the last transcript',
-      'legend.success': 'Green: connected / ready',
-      'legend.warn': 'Amber: preparing / reconnecting',
-      'legend.error': 'Red: error, needs attention',
-      'legend.muted': 'Grey: idle / disabled',
       'remoteMic.warm': 'Warm model',
-      'panel.version': 'v{version}',
+      'advanced.about': 'About',
       'panel.version.host': 'client v{client} · host v{host}',
       'panel.version.mismatch': 'Version mismatch: reload the page or remount the plugin.',
 
@@ -1966,6 +1995,12 @@ window.__ModuleLoader__.load({
       return known.includes(code) ? say(`language.${code}`) : code
     }
 
+    /** Region name for a conversion variant, never the raw s2xx code. */
+    function regionLabel(say, variant) {
+      const key = REGION_LABELS[variant]
+      return key ? say(key) : variant
+    }
+
     // ───────────────────── styles (theme tokens only) ─────────────────────
     const STYLE_ID = 'dsh-stt-hant-styles'
     const CSS = `
@@ -1979,14 +2014,15 @@ window.__ModuleLoader__.load({
       .stt-column { width: 100%; max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
 
       .stt-head { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+      .stt-head-text { min-width: 0; }
+      .stt-head-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .stt-title { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; }
       .stt-sub { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
-      .stt-intro { margin: 0; max-width: 68ch; font-size: 13px; line-height: 1.75;
-        color: var(--dsw-alias-label-secondary); }
 
       .stt-card { display: flex; flex-direction: column; gap: 16px; padding: 20px;
         border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
-        border-radius: var(--dsw-radius-lg, 16px); background: var(--dsw-alias-bg-layer-1); }
+        border-radius: var(--dsw-radius-lg, 16px); background: var(--dsw-alias-bg-layer-1);
+        scroll-margin-top: 20px; }
       .stt-card-head { display: flex; flex-direction: column; gap: 4px; }
       .stt-card-title { margin: 0; font-size: 11px; line-height: 1.4; font-weight: 650;
         letter-spacing: .12em; text-transform: uppercase; color: var(--dsw-alias-label-secondary); }
@@ -2048,9 +2084,6 @@ window.__ModuleLoader__.load({
       .stt-pill .stt-dot { background: currentColor; }
       .stt-dot { width: 6px; height: 6px; border-radius: 999px; display: inline-block; flex: 0 0 auto; }
       .stt-glyph { width: 13px; height: 13px; display: block; flex: 0 0 auto; }
-      .stt-legend { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding-top: 2px;
-        font-size: 11.5px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
-      .stt-legend-item { display: inline-flex; align-items: center; gap: 5px; }
 
       /* Recognizers */
       .stt-provider { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
@@ -2126,7 +2159,6 @@ window.__ModuleLoader__.load({
         font-size: 13px; line-height: 1; color: var(--dsw-alias-text-3); }
       .stt-chip-x:hover { color: var(--dsw-alias-state-error-primary); }
       .stt-binding-actions { margin-left: auto; display: flex; gap: 8px; }
-      .stt-subrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 0 10px; }
       .stt-listening { padding: 11px 14px; border-radius: 12px; font-size: 12.5px; line-height: 1.6;
         border: .5px dashed var(--dsw-alias-brand-primary);
         color: var(--dsw-alias-brand-primary);
@@ -2143,36 +2175,85 @@ window.__ModuleLoader__.load({
       .stt-toggle input:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,
         var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 
-      /* Numbered steps: the console reads top to bottom as one path. */
-      .stt-step { display: flex; align-items: center; gap: 10px; margin: 12px 0 -4px; }
-      .stt-step-num { display: inline-flex; align-items: center; justify-content: center;
-        width: 20px; height: 20px; flex: 0 0 auto; border-radius: 999px;
-        font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        font-size: 11px; font-weight: 650; color: var(--dsw-alias-label-secondary);
-        background: var(--dsw-alias-bg-layer-2);
-        border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2)); }
-      .stt-step-name { font-size: 11px; font-weight: 650; letter-spacing: .12em;
-        text-transform: uppercase; color: var(--dsw-alias-label-secondary); }
-      .stt-step-line { flex: 1 1 auto; height: .5px;
-        background: var(--dsw-alias-border-l4, var(--dsw-alias-border-l2)); }
+      /* Areas: three tabs, one visible panel at a time. */
+      .stt-tabs { display: flex; gap: 4px; padding: 4px; border-radius: 12px;
+        border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
+        background: var(--dsw-alias-bg-layer-2); }
+      .stt-tab { flex: 1 1 0; height: 32px; padding: 0 10px; border: 0; border-radius: 9px;
+        background: transparent; color: var(--dsw-alias-label-secondary); font: inherit;
+        font-size: 12.5px; font-weight: 600; line-height: 1; cursor: pointer;
+        transition: background .14s ease, color .14s ease; }
+      .stt-tab[data-active='true'] { background: var(--dsw-alias-bg-layer-1);
+        color: var(--dsw-alias-label-primary);
+        box-shadow: 0 1px 2px color-mix(in srgb, var(--dsw-alias-bg-base) 25%, transparent); }
+      .stt-tab:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,
+        var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+      @media (hover: hover) {
+        .stt-tab:hover:not([data-active='true']) { color: var(--dsw-alias-label-primary); }
+      }
 
-      /* One-line summary of the whole chain: microphone → keys → output. */
-      .stt-flow { gap: 12px; }
-      .stt-flow-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-      .stt-flow-node { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
-      .stt-flow-num { display: inline-flex; align-items: center; justify-content: center;
-        width: 17px; height: 17px; flex: 0 0 auto; border-radius: 999px;
-        font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        font-size: 10px; font-weight: 650; color: var(--dsw-alias-brand-primary);
-        background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); }
-      .stt-flow-label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
-        color: var(--dsw-alias-label-secondary); }
-      .stt-flow-arrow { font-size: 12px; color: var(--dsw-alias-text-3); }
+      /* The chain at a glance; each item jumps to the area that owns it. */
+      .stt-summary { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap;
+        padding: 8px 10px; border-radius: 12px;
+        border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
+        background: var(--dsw-alias-bg-layer-1); }
+      .stt-summary-path { display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        flex: 1 1 auto; min-width: 0; }
+      .stt-summary-hop { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+      .stt-summary-node { display: inline-flex; align-items: center; gap: 7px;
+        min-width: 0; max-width: 100%; padding: 4px 8px; border: 0; border-radius: 8px;
+        background: transparent; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+      .stt-summary-node:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,
+        var(--dsw-alias-state-business-primary)); outline-offset: 1px; }
+      @media (hover: hover) {
+        .stt-summary-node:hover { background: var(--dsw-alias-bg-layer-2); }
+      }
+      .stt-summary-label { font-size: 10.5px; font-weight: 650; letter-spacing: .08em;
+        text-transform: uppercase; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+      .stt-summary-node .stt-code { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .stt-summary-value { font-size: 11.5px; color: var(--dsw-alias-label-primary); white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; }
+      .stt-summary-value[data-tone='warn'] { color: var(--dsw-alias-state-warn-primary); }
+      .stt-summary-arrow { font-size: 12px; color: var(--dsw-alias-text-3); }
+
+      .stt-panel { display: flex; flex-direction: column; gap: 20px; }
+      .stt-panel[hidden] { display: none; }
+
+      /* Settings rows: one label, one control, one short explanation. */
+      .stt-setting { display: flex; align-items: flex-start; gap: 12px 20px; flex-wrap: wrap;
+        padding: 14px 0; border-bottom: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2)); }
+      .stt-setting:last-child { border-bottom: none; padding-bottom: 0; }
+      .stt-setting:first-of-type { padding-top: 0; }
+      .stt-setting-label { flex: 0 0 auto; min-width: 110px; padding-top: 5px;
+        font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+      .stt-setting-body { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+      .stt-divider { height: .5px; background: var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
+        margin: 2px 0; }
+
+      /* Region: plain names with an example, not s2xx codes. Two columns keep
+         the fourth option from sitting alone on its own row at panel widths. */
+      .stt-segment { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+      .stt-segment-option { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px;
+        border-radius: 10px; text-align: left; font: inherit; cursor: pointer;
+        border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
+        background: transparent; color: var(--dsw-alias-label-primary); }
+      .stt-segment-option[data-active='true'] {
+        border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
+        background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); }
+      .stt-segment-option:disabled { opacity: .5; cursor: not-allowed; }
+      .stt-segment-option:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,
+        var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+      @media (hover: hover) {
+        .stt-segment-option:hover:not(:disabled):not([data-active='true']) {
+          background: var(--dsw-alias-bg-layer-2); }
+      }
+      .stt-segment-title { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
+      .stt-segment-note { font-size: 10.5px; line-height: 1.45; color: var(--dsw-alias-label-secondary); }
 
       /* Diagnostics fold away: they answer "why did my key not fire". */
-      .stt-details { padding: 14px 20px;
-        border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
-        border-radius: var(--dsw-radius-lg, 16px); background: var(--dsw-alias-bg-layer-1); }
+      .stt-details { padding: 12px 14px;
+        border: .5px dashed var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
+        border-radius: 12px; background: transparent; }
       .stt-details > summary { cursor: pointer; list-style: none;
         font-size: 11px; font-weight: 650; letter-spacing: .12em; text-transform: uppercase;
         color: var(--dsw-alias-label-secondary); }
@@ -2483,15 +2564,14 @@ window.__ModuleLoader__.load({
       }, [t])
 
       /**
-       * One numbered step heading. The console used to be a pile of cards in no
-       * particular order; the numbers are the order the path is actually used,
-       * so "what do I do next" is answered by scrolling.
+       * Which area is open: day-to-day use, the settings, or the advanced
+       * remote surface. The choice is remembered so reopening the console lands
+       * where the user left it.
        */
-      const stepLabel = (index, key) => h('div', { className: 'stt-step', key: `step-${index}` },
-        h('span', { className: 'stt-step-num' }, String(index)),
-        h('span', { className: 'stt-step-name' }, say(key)),
-        h('span', { className: 'stt-step-line', 'aria-hidden': 'true' }),
-      )
+      const [tab, setTab] = useState(() => {
+        const saved = store.read(STORAGE.tab, '')
+        return ['use', 'settings', 'advanced'].includes(saved) ? saved : 'use'
+      })
 
       // ── speech service ──
       const [speech, setSpeech] = useState(speechNamespace)
@@ -3142,6 +3222,10 @@ window.__ModuleLoader__.load({
       }, [remoteMic, remoteMicOn, remoteMicUnavailable])
 
       // ─────────────────────────── render ───────────────────────────
+      // Three areas instead of one long column: what you use every day, the
+      // settings that shape it, and the optional remote. Everything stays
+      // mounted (the inactive panels are `hidden`), so switching tabs keeps
+      // state and costs nothing.
       const statusView = status === 'missing'
         ? { tone: 'error', label: say('panel.status.missing') }
         : status === 'error'
@@ -3150,12 +3234,18 @@ window.__ModuleLoader__.load({
             ? { tone: 'success', label: say('panel.status.connected') }
             : { tone: 'warn', label: say('panel.status.connecting') }
 
+      const TAB_ORDER = ['use', 'settings', 'advanced']
+      const switchTab = (next) => {
+        setTab(next)
+        store.write(STORAGE.tab, next)
+      }
+
       const header = h('div', { className: 'stt-head' },
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 } },
+        h('div', { className: 'stt-head-text' },
           h('h1', { className: 'stt-title' }, say('panel.title')),
           h('p', { className: 'stt-sub' }, say('panel.subtitle')),
         ),
-        h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+        h('div', { className: 'stt-head-actions' },
           h(StatusPill, { tone: statusView.tone }, statusView.label),
           h('button', {
             type: 'button', className: 'stt-btn',
@@ -3163,6 +3253,82 @@ window.__ModuleLoader__.load({
             onClick: () => { void refresh() },
           }, h(RefreshIcon, { size: 14 }), say('panel.refresh')),
         ),
+      )
+
+      const tabBar = h('div', {
+        className: 'stt-tabs', role: 'tablist', 'aria-label': say('tab.aria'),
+      }, ...TAB_ORDER.map((id) => h('button', {
+        key: id,
+        type: 'button',
+        role: 'tab',
+        className: 'stt-tab',
+        id: `stt-hant-tab-${id}`,
+        'data-active': tab === id ? 'true' : 'false',
+        'aria-selected': tab === id ? 'true' : 'false',
+        'aria-controls': `stt-hant-panel-${id}`,
+        onClick: () => { switchTab(id) },
+        onKeyDown: (event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          event.preventDefault()
+          const position = TAB_ORDER.indexOf(tab)
+          const step = event.key === 'ArrowRight' ? 1 : TAB_ORDER.length - 1
+          const next = TAB_ORDER[(position + step) % TAB_ORDER.length]
+          switchTab(next)
+          // Selection follows focus in a tab list, so move focus with it.
+          try { document.getElementById(`stt-hant-tab-${next}`)?.focus() } catch { /* no document */ }
+        },
+      }, say(`tab.${id}`))))
+
+      // The whole chain in one line, always visible: the microphone, the key to
+      // press, where the text lands, and the region used for conversion. Each
+      // item is a button that jumps to the area that owns it.
+      const activeDevice = devices.find((device) => device.deviceId === deviceId)
+        ?? devices.find((device) => device.deviceId === 'default')
+        ?? devices[0]
+      const activeDeviceLabel = activeDevice?.label || say('mic.default')
+      const summaryKeys = [
+        ...(keysState.toggle.length > 0 ? keysState.toggle : keysState.stop),
+        ...keysState.remote,
+      ]
+      const regionName = regionLabel(say, convertSettings?.variant ?? 's2hk')
+      // A summary item opens the area that owns it and brings that card into
+      // view, so "where do I change this?" is one click away.
+      const jumpTo = (next, anchor) => {
+        switchTab(next)
+        try {
+          window.setTimeout(() => {
+            const node = document.getElementById(anchor)
+            if (node) node.scrollIntoView({ block: 'start', behavior: 'smooth' })
+          }, 0)
+        } catch { /* no document (tests) or no smooth scrolling */ }
+      }
+      const summaryNode = (id, target, anchor, value, tone) => h('button', {
+        type: 'button',
+        className: 'stt-summary-node',
+        title: say('summary.jump', { area: say(`summary.${id}`) }),
+        onClick: () => { jumpTo(target, anchor) },
+      },
+        h('span', { className: 'stt-summary-label' }, say(`summary.${id}`)),
+        tone
+          ? h('span', { className: 'stt-summary-value', 'data-tone': tone }, value)
+          : h('code', { className: 'stt-code' }, value),
+      )
+      const summaryHop = (node) => h('span', { className: 'stt-summary-hop' },
+        h('span', { className: 'stt-summary-arrow', 'aria-hidden': 'true' }, '→'),
+        node,
+      )
+      const summary = h('div', {
+        className: 'stt-summary', role: 'group', 'aria-label': say('summary.title'),
+      },
+        h('div', { className: 'stt-summary-path' },
+          summaryNode('mic', 'use', 'stt-hant-recorder', activeDeviceLabel),
+          summaryHop(summaryNode('keys', 'settings', 'stt-hant-recording-keys', summaryKeys.length > 0
+            ? summaryKeys.map((binding) => binding.label).join(' / ')
+            : say('panel.flow.noKey'), summaryKeys.length > 0 ? '' : 'warn')),
+          summaryHop(summaryNode('output', 'settings', 'stt-hant-output',
+            say(outputState.mode === 'focused' ? 'recordingKeys.outputFocused' : 'recordingKeys.outputDraft'))),
+        ),
+        summaryNode('region', 'settings', 'stt-hant-convert', regionName),
       )
 
       const missingService = status === 'missing' || (status === 'error' && catalog === null)
@@ -3175,6 +3341,7 @@ window.__ModuleLoader__.load({
         )
         : null
 
+      // ── recognizers ──
       const providerRows = providers.map((provider) => {
         const active = provider.id === selectedId
         const phase = provider.preparation?.phase ?? 'ready'
@@ -3185,7 +3352,7 @@ window.__ModuleLoader__.load({
         const percent = downloading && typeof downloading.totalBytes === 'number' && downloading.totalBytes > 0
           ? (downloading.completedBytes / downloading.totalBytes) * 100
           : null
-        const stepLabel = provider.preparation?.step ? say(`step.${provider.preparation.step}`) : ''
+        const preparationStep = provider.preparation?.step ? say(`step.${provider.preparation.step}`) : ''
         return h('div', {
           key: provider.id,
           className: 'stt-provider',
@@ -3255,7 +3422,7 @@ window.__ModuleLoader__.load({
                   }))
                 : null,
               busy && !downloading
-                ? h('span', { className: 'stt-note' }, stepLabel || say(`phase.${phase}`))
+                ? h('span', { className: 'stt-note' }, preparationStep || say(`phase.${phase}`))
                 : null,
               downloading ? h(ProgressBar, { percent, label: provider.name }) : null,
               failing
@@ -3277,7 +3444,7 @@ window.__ModuleLoader__.load({
       const languageOptions = selected?.languages ?? []
       const hantProvider = providers.find((provider) => provider.id === 'sensevoice-hant')
       const showHantCallout = hantProvider !== undefined && selectedId !== 'sensevoice-hant'
-      const providersSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-providers' },
+      const providersCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-providers' },
         h('div', { className: 'stt-card-head' },
           h('h2', { className: 'stt-card-title', id: 'stt-hant-providers' }, say('section.providers')),
           h('span', { className: 'stt-card-hint' }, say('section.providersHint')),
@@ -3307,124 +3474,81 @@ window.__ModuleLoader__.load({
         serviceError ? h('p', { className: 'stt-note', 'data-tone': 'error' }, serviceError) : null,
       )
 
-      // ── conversion card (recognition -> text -> Traditional) ──
-      const conversionSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-convert' },
+      // ── conversion: on/off, then the region in plain language ──
+      const currentVariant = convertSettings?.variant ?? 's2hk'
+      const conversionCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-convert' },
         h('div', { className: 'stt-card-head' },
           h('h2', { className: 'stt-card-title', id: 'stt-hant-convert' }, say('section.convert')),
           h('span', { className: 'stt-card-hint' }, say('convert.hint')),
         ),
-        h('div', { className: 'stt-row' },
-          h('label', { className: 'stt-toggle' },
-            h('input', {
-              type: 'checkbox',
-              checked: Boolean(convertSettings?.enabled),
-              disabled: convertSettings === null || convertSaving,
-              onChange: (event) => { void applyConvert({ enabled: event.target.checked }) },
-            }),
-            say('convert.enable'),
-          ),
-          h('span', { className: 'stt-note' }, say('convert.variant')),
-          h('select', {
-            className: 'stt-select',
-            value: convertSettings?.variant ?? 's2hk',
-            disabled: convertSettings === null || convertSaving,
-            onChange: (event) => { void applyConvert({ variant: event.target.value }) },
-            'aria-label': say('convert.variant'),
-          }, ...CONVERT_VARIANTS.map((variant) => h('option', { key: variant, value: variant }, say(`convert.variant.${variant}`)))),
-          convertSaved ? h('span', { className: 'stt-note', 'data-tone': 'success' }, say('convert.saved')) : null,
-        ),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-          h('span', { className: 'stt-note' }, say('convert.glossary')),
-          h('textarea', {
-            className: 'stt-input',
-            rows: 4,
-            spellCheck: false,
-            value: glossaryDraft,
-            disabled: convertSettings === null || convertSaving,
-            onChange: (event) => setGlossaryDraft(event.target.value),
-            'aria-label': say('convert.glossary'),
-          }),
-          h('div', { className: 'stt-row' },
-            h('button', {
-              type: 'button', className: 'stt-btn',
-              disabled: convertSettings === null || convertSaving,
-              onClick: () => { void saveGlossary() },
-            }, say('convert.save')),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('convert.toggleLabel')),
+          h('div', { className: 'stt-setting-body' },
+            h('div', { className: 'stt-row' },
+              h('label', { className: 'stt-toggle' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: Boolean(convertSettings?.enabled),
+                  disabled: convertSettings === null || convertSaving,
+                  onChange: (event) => { void applyConvert({ enabled: event.target.checked }) },
+                }),
+                say('convert.enable'),
+              ),
+              convertSaved ? h('span', { className: 'stt-note', 'data-tone': 'success' }, say('convert.saved')) : null,
+            ),
             convertSettings && !convertSettings.enabled
-              ? h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('convert.disabled'))
+              ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('convert.disabled'))
               : null,
           ),
         ),
-        convertError ? h('p', { className: 'stt-note', 'data-tone': 'error' }, convertError) : null,
-      )
-
-      const keysSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-keys' },
-        h('div', { className: 'stt-card-head' },
-          h('h2', { className: 'stt-card-title', id: 'stt-hant-keys' }, say('section.keys')),
-          h('span', { className: 'stt-card-hint' }, say('keys.hint')),
-        ),
-        h('div', { className: 'stt-row' },
-          StatusPill({ tone: remoteMic?.hid?.ok ? 'success' : 'error' },
-            remoteMic?.hid?.ok ? say('keys.seized') : say('keys.notSeized', { error: remoteMic?.hid?.error ?? '—' })),
-          h('span', { className: 'stt-note' }, say('keys.learning', {
-            keys: (remoteMic?.keys ?? []).slice(-4).map((entry) => `${KEY_NAMES[entry.usage] ?? `0x${entry.usage.toString(16)}`}${entry.down ? '↓' : '↑'}`).join(' ') || '—',
-          })),
-        ),
-        (remoteMic?.keys ?? []).length === 0
-          ? h('p', { className: 'stt-note' }, say('keys.empty'))
-          : null,
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-          ...Array.from(new Set((remoteMic?.keys ?? []).map((entry) => entry.usage))).map((usage) => h('div', { className: 'stt-row', key: usage },
-            h('span', { className: 'stt-binding-label' }, KEY_NAMES[usage] ?? `0x${usage.toString(16)}`),
-            h('select', {
-              className: 'stt-select',
-              value: remoteMic?.mapping?.[String(usage)] ?? '',
-              onChange: (event) => { void saveMapping(usage, event.target.value) },
-              'aria-label': KEY_NAMES[usage] ?? String(usage),
-            }, ...KEY_ACTIONS.map((action) => h('option', { key: action || 'none', value: action },
-              action === '' ? say('keys.none') : say(`keys.action.${action}`)))),
-          )),
-        ),
-      )
-
-      // One binding set for both input devices: a Bluetooth remote is a keyboard
-      // to the OS, so the same keys work with or without a remote bound.
-      const activeDevice = devices.find((device) => device.deviceId === deviceId)
-        ?? devices.find((device) => device.deviceId === 'default')
-        ?? devices[0]
-      const activeDeviceLabel = activeDevice?.label || say('mic.default')
-
-      // The whole chain in one line: what the microphone is, what to press, and
-      // where the text lands. It re-renders with the bindings and the output
-      // target, so the console always answers "how do I use this now".
-      const flowKeys = [...(keysState.toggle.length > 0 ? keysState.toggle : keysState.stop), ...keysState.remote]
-      const flowStrip = h('section', { className: 'stt-card stt-flow', 'aria-labelledby': 'stt-hant-flow' },
-        h('div', { className: 'stt-flow-row' },
-          h('span', { className: 'stt-flow-node' },
-            h('span', { className: 'stt-flow-num' }, '1'),
-            h('span', { className: 'stt-flow-label' }, say('panel.flow.mic')),
-            h('code', { className: 'stt-code' }, activeDeviceLabel),
-          ),
-          h('span', { className: 'stt-flow-arrow', 'aria-hidden': 'true' }, '→'),
-          h('span', { className: 'stt-flow-node' },
-            h('span', { className: 'stt-flow-num' }, '2'),
-            h('span', { className: 'stt-flow-label' }, say('panel.flow.keys')),
-            flowKeys.length > 0
-              ? h('code', { className: 'stt-code' }, flowKeys.map((binding) => binding.label).join(' / '))
-              : h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('panel.flow.noKey')),
-          ),
-          h('span', { className: 'stt-flow-arrow', 'aria-hidden': 'true' }, '→'),
-          h('span', { className: 'stt-flow-node' },
-            h('span', { className: 'stt-flow-num' }, '3'),
-            h('span', { className: 'stt-flow-label' }, say('panel.flow.output')),
-            h('code', { className: 'stt-code' },
-              say(outputState.mode === 'focused' ? 'recordingKeys.outputFocused' : 'recordingKeys.outputDraft')),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('region.label')),
+          h('div', { className: 'stt-setting-body' },
+            h('div', {
+              className: 'stt-segment', role: 'radiogroup', 'aria-label': say('region.label'),
+            }, ...CONVERT_VARIANTS.map((variant) => h('button', {
+              key: variant,
+              type: 'button',
+              role: 'radio',
+              className: 'stt-segment-option',
+              'aria-checked': currentVariant === variant ? 'true' : 'false',
+              'data-active': currentVariant === variant ? 'true' : 'false',
+              disabled: convertSettings === null || convertSaving,
+              title: say(`convert.variant.${variant}`),
+              onClick: () => { void applyConvert({ variant }) },
+            },
+              h('span', { className: 'stt-segment-title' }, regionLabel(say, variant)),
+              h('span', { className: 'stt-segment-note' }, say(`region.note.${variant}`)),
+            ))),
           ),
         ),
-        h('p', { className: 'stt-note' }, flowKeys.length > 0
-          ? say('panel.flow.hint', { key: flowKeys[0].label })
-          : say('panel.flow.hintNoKey')),
+        h('details', { className: 'stt-details' },
+          h('summary', {}, say('convert.more')),
+          h('div', { className: 'stt-details-body' },
+            h('span', { className: 'stt-note' }, say('convert.glossary')),
+            h('textarea', {
+              className: 'stt-input',
+              rows: 4,
+              spellCheck: false,
+              value: glossaryDraft,
+              disabled: convertSettings === null || convertSaving,
+              onChange: (event) => setGlossaryDraft(event.target.value),
+              'aria-label': say('convert.glossary'),
+            }),
+            h('div', { className: 'stt-row' },
+              h('button', {
+                type: 'button', className: 'stt-btn',
+                disabled: convertSettings === null || convertSaving,
+                onClick: () => { void saveGlossary() },
+              }, say('convert.save')),
+            ),
+            convertError ? h('p', { className: 'stt-note', 'data-tone': 'error' }, convertError) : null,
+          ),
+        ),
       )
+
+      // ── recording keys (the microphone's own bindings) ──
+      const hasKey = keysState.toggle.length > 0 || keysState.stop.length > 0
 
       const recordingKeyRow = (which) => {
         const bindings = keysState[which]
@@ -3465,19 +3589,6 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const recordingKeyLog = keysState.recent.length === 0
-        ? h('p', { className: 'stt-note' }, say('remote.keyLogEmpty'))
-        : h('div', { className: 'stt-log' },
-          ...keysState.recent.map((row) => h('div', {
-            key: row.id, className: 'stt-log-row', 'data-match': row.matched ? 'true' : 'false',
-          },
-            h('span', { className: 'stt-time' }, row.at),
-            h('code', { className: 'stt-code' }, row.key),
-            h('span', {}, row.code),
-            row.matched ? h('span', {}, say('remote.triggered')) : null,
-          )),
-        )
-
       // Global-key status in one line: the only question is "will my key work
       // while I am in another app".
       let globalKeyTone = 'muted'
@@ -3493,7 +3604,7 @@ window.__ModuleLoader__.load({
         globalKeyText = say('globalKeys.starting')
       }
 
-      const recordingKeysSection = h('section', {
+      const inputCard = h('section', {
         className: 'stt-card', ref: remoteCardRef, 'aria-labelledby': 'stt-hant-recording-keys',
       },
         h('div', { className: 'stt-card-head' },
@@ -3501,13 +3612,13 @@ window.__ModuleLoader__.load({
           h('span', { className: 'stt-card-hint' }, say('recordingKeys.hint')),
         ),
         h('div', { className: 'stt-row' },
-          h(StatusPill, { tone: keysState.toggle.length > 0 || keysState.stop.length > 0 ? 'success' : 'muted' },
-            keysState.toggle.length > 0 || keysState.stop.length > 0 ? say('recordingKeys.ready') : say('recordingKeys.idle')),
+          h(StatusPill, { tone: hasKey ? 'success' : 'muted' },
+            hasKey ? say('recordingKeys.ready') : say('recordingKeys.idle')),
           h('span', { className: 'stt-note' }, say('recordingKeys.device', { device: activeDeviceLabel })),
           h('button', {
             type: 'button', className: 'stt-btn', 'data-small': 'true',
-            onClick: () => { void refreshDevices() },
-          }, say('mic.refresh')),
+            onClick: () => { switchTab('use') },
+          }, say('settings.changeMic')),
           micState.phase === 'recording' ? h(StatusPill, { tone: 'accent' }, say('recordingKeys.recording')) : null,
           micState.phase === 'transcribing' ? h(StatusPill, { tone: 'warn' }, say('recordingKeys.transcribing')) : null,
           micState.phase === 'feedback' ? h(StatusPill, { tone: 'success' }, say('remoteVoice.inserted')) : null,
@@ -3516,78 +3627,143 @@ window.__ModuleLoader__.load({
             : null,
         ),
         h('p', { className: 'stt-note' }, say('recordingKeys.deviceHint')),
-        h('p', { className: 'stt-note' }, say('recordingKeys.oneSet')),
-        h('p', { className: 'stt-note' }, say('recordingKeys.modifier')),
         recordingKeyRow('toggle'),
-        h('div', { className: 'stt-subrow' },
-          h('label', { className: 'stt-toggle' },
-            h('input', {
-              type: 'checkbox',
-              checked: keysState.hold,
-              // System hotkeys have no release event, so holding cannot work
-              // while they are the only input path; a watched modifier can.
-              disabled: globalState.enabled && globalState.mode === 'hotkeys' && !globalState.polled,
-              onChange: (event) => { recordingKeys.setHold(event.target.checked) },
-            }),
-            say('recordingKeys.hold'),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('recordingKeys.hold')),
+          h('div', { className: 'stt-setting-body' },
+            h('label', { className: 'stt-toggle' },
+              h('input', {
+                type: 'checkbox',
+                checked: keysState.hold,
+                // System hotkeys have no release event, so holding cannot work
+                // while they are the only input path; a watched modifier can.
+                disabled: globalState.enabled && globalState.mode === 'hotkeys' && !globalState.polled,
+                onChange: (event) => { recordingKeys.setHold(event.target.checked) },
+              }),
+              say('recordingKeys.holdEnable'),
+            ),
+            h('span', { className: 'stt-note' }, say('recordingKeys.holdHint')),
           ),
-          h('span', { className: 'stt-note' }, say('recordingKeys.holdHint')),
         ),
         recordingKeyRow('stop'),
         h('p', { className: 'stt-note' }, say('recordingKeys.stopHint')),
+        h('details', { className: 'stt-details' },
+          h('summary', {}, say('recordingKeys.more')),
+          h('div', { className: 'stt-details-body' },
+            h('p', { className: 'stt-note' }, say('recordingKeys.oneSet')),
+            h('p', { className: 'stt-note' }, say('recordingKeys.modifier')),
+            h('p', { className: 'stt-note' }, say('recordingKeys.remote')),
+          ),
+        ),
         // Global listener: the same bindings, but they also fire while another
         // window has the focus. The host runs the native helper; this switch
         // only owns the state and shows why it is not running.
-        h('div', { className: 'stt-subrow' },
-          h('label', { className: 'stt-toggle' },
-            h('input', {
-              type: 'checkbox',
-              checked: globalState.enabled,
-              onChange: (event) => { void setGlobalKeysEnabled(event.target.checked) },
-            }),
-            say('globalKeys.toggle'),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('globalKeys.label')),
+          h('div', { className: 'stt-setting-body' },
+            h('div', { className: 'stt-row' },
+              h('label', { className: 'stt-toggle' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: globalState.enabled,
+                  onChange: (event) => { void setGlobalKeysEnabled(event.target.checked) },
+                }),
+                say('globalKeys.toggle'),
+              ),
+              h(StatusPill, { tone: globalKeyTone }, globalKeyText),
+            ),
+            h('p', { className: 'stt-note' }, say('globalKeys.hint')),
+            h('details', { className: 'stt-details' },
+              h('summary', {}, say('globalKeys.more')),
+              h('div', { className: 'stt-details-body' },
+                h('p', { className: 'stt-note' }, say('globalKeys.limit')),
+                globalState.mode === 'hotkeys'
+                  ? h('p', { className: 'stt-note' }, say('globalKeys.hotkeyHold'))
+                  : null,
+                globalState.bindError
+                  ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.bindError)
+                  : null,
+                globalState.skipped.length > 0
+                  ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('globalKeys.skipped', {
+                    keys: globalState.skipped.map((entry) => entry.key || entry.code || '?').join('、'),
+                  }))
+                  : null,
+                globalState.error
+                  ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.error)
+                  : null,
+              ),
+            ),
           ),
-          h(StatusPill, { tone: globalKeyTone }, globalKeyText),
         ),
-        h('p', { className: 'stt-note' }, say('globalKeys.hint')),
-        h('p', { className: 'stt-note' }, say('globalKeys.limit')),
-        globalState.mode === 'hotkeys'
-          ? h('p', { className: 'stt-note' }, say('globalKeys.hotkeyHold'))
-          : null,
-        globalState.bindError
-          ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.bindError)
-          : null,
-        globalState.skipped.length > 0
-          ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('globalKeys.skipped', {
-            keys: globalState.skipped.map((entry) => entry.key || entry.code || '?').join('、'),
-          }))
-          : null,
-        globalState.error
-          ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.error)
-          : null,
         keysState.learning === 'toggle' || keysState.learning === 'stop'
           ? h('div', { className: 'stt-listening' }, say('recordingKeys.pressNow'))
           : null,
         bindingsConflict(keysState.toggle, keysState.stop)
           ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.conflict'))
           : null,
-        h('div', { className: 'stt-row' },
-          h('span', { className: 'stt-note' }, say('recordingKeys.remote')),
-          keysState.toggle.length > 0 || keysState.stop.length > 0
-            ? h('button', {
+        hasKey
+          ? h('div', { className: 'stt-row' },
+            h('button', {
               type: 'button', className: 'stt-btn', style: { marginLeft: 'auto' },
               onClick: () => {
                 recordingKeys.clear('toggle')
                 recordingKeys.clear('stop')
                 recordingKeys.cancelLearning()
               },
-            }, say('remote.clearAll'))
-            : null,
+            }, say('remote.clearAll')),
+          )
+          : null,
+      )
+
+      // ── output ──
+      const outputCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-output' },
+        h('div', { className: 'stt-card-head' },
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-output' }, say('output.title')),
+          h('span', { className: 'stt-card-hint' }, say('output.hint')),
+        ),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('recordingKeys.output')),
+          h('div', { className: 'stt-setting-body' },
+            h('select', {
+              className: 'stt-select',
+              value: outputState.mode,
+              onChange: (event) => { outputMode.set(event.target.value) },
+              'aria-label': say('recordingKeys.output'),
+            },
+              h('option', { value: 'draft' }, say('recordingKeys.outputDraft')),
+              h('option', { value: 'focused' }, say('recordingKeys.outputFocused')),
+            ),
+            h('p', { className: 'stt-note' },
+              say(outputState.mode === 'focused' ? 'recordingKeys.outputFocusedHint' : 'recordingKeys.outputDraftHint')),
+            // Global keys + draft output is a combination that silently does the
+            // wrong thing: you dictate from another window and the text lands in
+            // a draft you cannot see.
+            globalState.enabled && outputState.mode === 'draft'
+              ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('output.globalDraftHint'))
+              : null,
+          ),
+        ),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('output.copyLabel')),
+          h('div', { className: 'stt-setting-body' },
+            h('label', { className: 'stt-toggle' },
+              h('input', {
+                type: 'checkbox',
+                checked: keysState.copyMode,
+                disabled: outputState.mode === 'focused',
+                onChange: (event) => { recordingKeys.setCopyMode(event.target.checked) },
+              }),
+              say('recordingKeys.copy'),
+            ),
+          ),
         ),
       )
 
+      // ── use: one microphone, one test recording, its result ──
       const recording = phase === 'recording' || phase === 'requesting'
       const canRecord = Boolean(speech && selectedReady)
+      const knownDevice = deviceId === '' || devices.some((device) => device.deviceId === deviceId)
+      const bridgeDevice = devices.find((device) => /blackhole/i.test(device.label || ''))
       const recordButton = h('button', {
         type: 'button',
         className: 'stt-btn',
@@ -3609,8 +3785,6 @@ window.__ModuleLoader__.load({
               : say('record.start'),
       )
 
-      const knownDevice = deviceId === '' || devices.some((device) => device.deviceId === deviceId)
-      const bridgeDevice = devices.find((device) => /blackhole/i.test(device.label || ''))
       /**
        * Inject the recorder's text into the focused window after a countdown,
        * so the target window can be brought forward first. This is the safe way
@@ -3643,106 +3817,62 @@ window.__ModuleLoader__.load({
         }, 1000)
       }, [hantText, rawText, injectCountdown, say])
 
-      // Step 3: where the finished text goes, plus the one safe way to prove the
-      // native injection helper before trusting it with a real utterance.
-      const outputSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-output' },
+      const usageCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-recorder' },
         h('div', { className: 'stt-card-head' },
-          h('h2', { className: 'stt-card-title', id: 'stt-hant-output' }, say('output.title')),
-          h('span', { className: 'stt-card-hint' }, say('output.hint')),
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-recorder' }, say('use.title')),
+          h('span', { className: 'stt-card-hint' }, say('use.hint')),
         ),
-        h('div', { className: 'stt-row' },
-          h('span', { className: 'stt-note', style: { minWidth: 88 } }, say('recordingKeys.output')),
-          h('select', {
-            className: 'stt-select stt-grow',
-            value: outputState.mode,
-            onChange: (event) => { outputMode.set(event.target.value) },
-            'aria-label': say('recordingKeys.output'),
-          },
-            h('option', { value: 'draft' }, say('recordingKeys.outputDraft')),
-            h('option', { value: 'focused' }, say('recordingKeys.outputFocused')),
-          ),
-        ),
-        h('p', { className: 'stt-note' },
-          say(outputState.mode === 'focused' ? 'recordingKeys.outputFocusedHint' : 'recordingKeys.outputDraftHint')),
-        // Global keys + draft output is a combination that silently does the
-        // wrong thing: you dictate from another window and the text lands in a
-        // draft you cannot see.
-        globalState.enabled && outputState.mode === 'draft'
-          ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('output.globalDraftHint'))
-          : null,
-        h('label', { className: 'stt-toggle' },
-          h('input', {
-            type: 'checkbox',
-            checked: keysState.copyMode,
-            disabled: outputState.mode === 'focused',
-            onChange: (event) => { recordingKeys.setCopyMode(event.target.checked) },
-          }),
-          say('recordingKeys.copy'),
-        ),
-        h('div', { className: 'stt-row' },
-          h('button', {
-            type: 'button', className: 'stt-btn',
-            disabled: injectCountdown > 0 || !(hantText || rawText),
-            onClick: () => { startInjectTest() },
-          }, say('recordingKeys.injectTest')),
-          injectCountdown > 0
-            ? h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.injectCountdown', { seconds: injectCountdown }))
-            : null,
-          injectNotice ? h('span', { className: 'stt-note' }, injectNotice) : null,
-        ),
-        h('p', { className: 'stt-note' }, say('recordingKeys.injectHint')),
-      )
-
-      // Diagnostics stay folded: they answer "why did my key not fire", which is
-      // a question only worth asking after the path above is already set up.
-      const diagnosticsSection = h('details', { className: 'stt-details' },
-        h('summary', {}, say('panel.diagnostics')),
-        h('div', { className: 'stt-details-body' },
-          h('p', { className: 'stt-note' }, say('recordingKeys.remote')),
-          recordingKeyLog,
-        ),
-      )
-
-      const recorderSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-recorder' },
-        h('div', { className: 'stt-card-head' },
-          h('h2', { className: 'stt-card-title', id: 'stt-hant-recorder' }, say('section.recorder')),
-          h('span', { className: 'stt-card-hint' }, say('record.readyHint')),
-        ),
-        h('div', { className: 'stt-row' },
-          h('span', { className: 'stt-note', style: { minWidth: 88 } }, say('mic.label')),
-          h('select', {
-            className: 'stt-select stt-grow',
-            value: deviceId,
-            onChange: (event) => { selectMicrophone(event.target.value) },
-            'aria-label': say('mic.label'),
-            disabled: recording,
-          },
-            h('option', { value: '' }, devices.length === 0 ? say('mic.loading') : say('mic.default')),
-            !knownDevice ? h('option', { value: deviceId, disabled: true }, say('mic.missingDevice')) : null,
-            ...devices.filter((device) => device.deviceId).map((device, index) => h('option', {
-              key: device.deviceId, value: device.deviceId,
-            }, device.label || say('mic.named', { number: index + 1 }))),
-          ),
-          h('button', { type: 'button', className: 'stt-btn', disabled: recording, onClick: () => { void refreshDevices() } }, say('mic.refresh')),
-          h('button', { type: 'button', className: 'stt-btn', disabled: recording, onClick: () => { void requestPermission() } }, say('mic.allow')),
-        ),
-        bridgeDevice && deviceId !== bridgeDevice.deviceId
+        !hasKey && summaryKeys.length === 0
           ? h('div', { className: 'stt-callout' },
-            h('span', { className: 'stt-grow' }, say('mic.bridge')),
+            h('span', { className: 'stt-grow' }, say('use.noKeyHint')),
             h('button', {
               type: 'button', className: 'stt-btn',
-              onClick: () => { selectMicrophone(bridgeDevice.deviceId) },
-            }, say('mic.useBridge')),
+              onClick: () => { jumpTo('settings', 'stt-hant-recording-keys') },
+            }, say('use.bindKey')),
           )
           : null,
-        bridgeDevice && deviceId === bridgeDevice.deviceId
-          ? h('p', { className: 'stt-note' }, say('mic.bridgeSelected'))
-          : null,
-        micNote ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, micNote) : null,
-        selected && !selectedReady ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('record.notReady')) : null,
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('mic.label')),
+          h('div', { className: 'stt-setting-body' },
+            h('div', { className: 'stt-row' },
+              h('select', {
+                className: 'stt-select stt-grow',
+                value: deviceId,
+                onChange: (event) => { selectMicrophone(event.target.value) },
+                'aria-label': say('mic.label'),
+                disabled: recording,
+              },
+                h('option', { value: '' }, devices.length === 0 ? say('mic.loading') : say('mic.default')),
+                !knownDevice ? h('option', { value: deviceId, disabled: true }, say('mic.missingDevice')) : null,
+                ...devices.filter((device) => device.deviceId).map((device, index) => h('option', {
+                  key: device.deviceId, value: device.deviceId,
+                }, device.label || say('mic.named', { number: index + 1 }))),
+              ),
+              h('button', { type: 'button', className: 'stt-btn', disabled: recording, onClick: () => { void refreshDevices() } }, say('mic.refresh')),
+              h('button', { type: 'button', className: 'stt-btn', disabled: recording, onClick: () => { void requestPermission() } }, say('mic.allow')),
+            ),
+            bridgeDevice && deviceId !== bridgeDevice.deviceId
+              ? h('div', { className: 'stt-callout' },
+                h('span', { className: 'stt-grow' }, say('mic.bridge')),
+                h('button', {
+                  type: 'button', className: 'stt-btn',
+                  onClick: () => { selectMicrophone(bridgeDevice.deviceId) },
+                }, say('mic.useBridge')),
+              )
+              : null,
+            bridgeDevice && deviceId === bridgeDevice.deviceId
+              ? h('p', { className: 'stt-note' }, say('mic.bridgeSelected'))
+              : null,
+            micNote ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, micNote) : null,
+            selected && !selectedReady ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('record.notReady')) : null,
+          ),
+        ),
+        h('div', { className: 'stt-divider', 'aria-hidden': 'true' }),
         h('div', { className: 'stt-row' },
           recordButton,
-          recording || phase === 'transcribing' ? h('button', { type: 'button', className: 'stt-btn', onClick: cancel }, say('record.cancel')) : null,
+          recording || phase === 'transcribing'
+            ? h('button', { type: 'button', className: 'stt-btn', onClick: cancel }, say('record.cancel'))
+            : null,
           h('span', { className: 'stt-note', style: { fontFamily: MONO } },
             recording || phase === 'transcribing'
               ? say('record.timer', { elapsed: elapsed.toFixed(1), max: maxDuration })
@@ -3792,9 +3922,9 @@ window.__ModuleLoader__.load({
           : null,
       )
 
-      // ── remote binding card ──
+      // ── advanced: binding, remote microphone, interception, diagnostics ──
       const bound = Boolean(remoteMic?.binding)
-      const bindingSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-binding' },
+      const bindingCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-binding' },
         h('div', { className: 'stt-card-head' },
           h('h2', { className: 'stt-card-title', id: 'stt-hant-binding' }, say('binding.title')),
           h('span', { className: 'stt-card-hint' }, say('binding.hint')),
@@ -3831,7 +3961,6 @@ window.__ModuleLoader__.load({
         h('p', { className: 'stt-note' }, say('binding.pro2Only')),
       )
 
-      // ── remote microphone card ──
       const remoteMicSupported = remoteMic?.support === 'supported'
       const remoteMicPhase = remoteMic?.phase ?? 'idle'
       let remoteMicText
@@ -3856,17 +3985,13 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const remoteMicSection = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-remote-mic' },
+      const remoteMicCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-remote-mic' },
         h('div', { className: 'stt-card-head' },
           h('h2', { className: 'stt-card-title', id: 'stt-hant-remote-mic' }, say('remoteMic.title')),
           h('span', { className: 'stt-card-hint' }, say('remoteMic.hint')),
         ),
         h('div', { className: 'stt-row' },
           h(StatusPill, { tone: remoteMicTone }, remoteMicText),
-          remoteMicSupported && (remoteMicPhase === 'ready' || remoteMicPhase === 'recording') && remoteMic.device
-            ? h('span', { className: 'stt-note' },
-              `${remoteMic.device}${remoteMic.model ? ` · ${remoteMic.model}` : ''}`)
-            : null,
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' } },
             remoteMicSupported && bound
               ? h('button', {
@@ -3907,12 +4032,6 @@ window.__ModuleLoader__.load({
             say(`remoteMic.transport.${remoteMicRuntime.transport === 'sse' ? 'sse'
               : remoteMicRuntime.transport === 'connecting' ? 'connecting' : 'poll'}`)),
         ),
-        h('div', { className: 'stt-legend' },
-          h('span', { className: 'stt-legend-item' }, h(StatusGlyph, { tone: 'success' }), say('legend.success')),
-          h('span', { className: 'stt-legend-item' }, h(StatusGlyph, { tone: 'warn' }), say('legend.warn')),
-          h('span', { className: 'stt-legend-item' }, h(StatusGlyph, { tone: 'error' }), say('legend.error')),
-          h('span', { className: 'stt-legend-item' }, h(StatusGlyph, { tone: 'muted' }), say('legend.muted')),
-        ),
         !bound && remoteMicSupported
           ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('remoteMic.notBound'))
           : null,
@@ -3931,11 +4050,109 @@ window.__ModuleLoader__.load({
           : null,
       )
 
+      // HID key capture is implemented by the macOS helper only; the Windows
+      // helper leaves the remote's keys to the OS.
+      const keysCard = remoteMic?.platform === 'darwin'
+        ? h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-keys' },
+          h('div', { className: 'stt-card-head' },
+            h('h2', { className: 'stt-card-title', id: 'stt-hant-keys' }, say('section.keys')),
+            h('span', { className: 'stt-card-hint' }, say('keys.hint')),
+          ),
+          h('div', { className: 'stt-row' },
+            StatusPill({ tone: remoteMic?.hid?.ok ? 'success' : 'error' },
+              remoteMic?.hid?.ok ? say('keys.seized') : say('keys.notSeized', { error: remoteMic?.hid?.error ?? '—' })),
+            h('span', { className: 'stt-note' }, say('keys.learning', {
+              keys: (remoteMic?.keys ?? []).slice(-4).map((entry) => `${KEY_NAMES[entry.usage] ?? `0x${entry.usage.toString(16)}`}${entry.down ? '↓' : '↑'}`).join(' ') || '—',
+            })),
+          ),
+          (remoteMic?.keys ?? []).length === 0
+            ? h('p', { className: 'stt-note' }, say('keys.empty'))
+            : null,
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+            ...Array.from(new Set((remoteMic?.keys ?? []).map((entry) => entry.usage))).map((usage) => h('div', { className: 'stt-row', key: usage },
+              h('span', { className: 'stt-binding-label' }, KEY_NAMES[usage] ?? `0x${usage.toString(16)}`),
+              h('select', {
+                className: 'stt-select',
+                value: remoteMic?.mapping?.[String(usage)] ?? '',
+                onChange: (event) => { void saveMapping(usage, event.target.value) },
+                'aria-label': KEY_NAMES[usage] ?? String(usage),
+              }, ...KEY_ACTIONS.map((action) => h('option', { key: action || 'none', value: action },
+                action === '' ? say('keys.none') : say(`keys.action.${action}`)))),
+            )),
+          ),
+        )
+        : null
+
+      const recordingKeyLog = keysState.recent.length === 0
+        ? h('p', { className: 'stt-note' }, say('remote.keyLogEmpty'))
+        : h('div', { className: 'stt-log' },
+          ...keysState.recent.map((row) => h('div', {
+            key: row.id, className: 'stt-log-row', 'data-match': row.matched ? 'true' : 'false',
+          },
+            h('span', { className: 'stt-time' }, row.at),
+            h('code', { className: 'stt-code' }, row.key),
+            h('span', {}, row.code),
+            row.matched ? h('span', {}, say('remote.triggered')) : null,
+          )),
+        )
+
+      const diagnosticsCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-diagnostics' },
+        h('div', { className: 'stt-card-head' },
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-diagnostics' }, say('panel.diagnostics')),
+          h('span', { className: 'stt-card-hint' }, say('diagnostics.hint')),
+        ),
+        recordingKeyLog,
+        h('div', { className: 'stt-row' },
+          h('button', {
+            type: 'button', className: 'stt-btn',
+            disabled: injectCountdown > 0 || !(hantText || rawText),
+            onClick: () => { startInjectTest() },
+          }, say('recordingKeys.injectTest')),
+          injectCountdown > 0
+            ? h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.injectCountdown', { seconds: injectCountdown }))
+            : null,
+          injectNotice ? h('span', { className: 'stt-note' }, injectNotice) : null,
+        ),
+        h('p', { className: 'stt-note' }, say('recordingKeys.injectHint')),
+      )
+
+      const aboutCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-about' },
+        h('div', { className: 'stt-card-head' },
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-about' }, say('advanced.about')),
+        ),
+        h('p', { className: 'stt-note' }, say('panel.footnote')),
+        h('p', { className: 'stt-note', style: { fontFamily: MONO } },
+          say('panel.version.host', {
+            client: PLUGIN_VERSION,
+            host: remoteMic?.hostVersion ?? '—',
+          })),
+        remoteMic && remoteMic.hostVersion && remoteMic.hostVersion !== PLUGIN_VERSION
+          ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('panel.version.mismatch'))
+          : null,
+      )
+
+      const usagePanel = h('div', {
+        className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-use',
+        'aria-labelledby': 'stt-hant-tab-use', hidden: tab !== 'use',
+      }, usageCard)
+
+      const settingsPanel = h('div', {
+        className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-settings',
+        'aria-labelledby': 'stt-hant-tab-settings', hidden: tab !== 'settings',
+      }, inputCard, outputCard, providersCard, conversionCard)
+
+      const advancedPanel = h('div', {
+        className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-advanced',
+        'aria-labelledby': 'stt-hant-tab-advanced', hidden: tab !== 'advanced',
+      }, bindingCard, remoteMicCard, keysCard, diagnosticsCard, aboutCard)
+
       return h('div', { className: 'stt-root' },
         h(Styles),
         h('div', { className: 'stt-scroll' },
           h('div', { className: 'stt-column' },
             header,
+            tabBar,
+            summary,
             message
               ? h('div', {
                 className: 'stt-notice',
@@ -3943,38 +4160,10 @@ window.__ModuleLoader__.load({
                 role: 'status', 'aria-live': 'polite',
               }, message)
               : null,
-            h('p', { className: 'stt-intro' }, say('panel.intro')),
             missingService,
-            flowStrip,
-            // ① Microphone, ② keys, ③ output: the path the user actually walks.
-            stepLabel(1, 'panel.step.mic'),
-            recorderSection,
-            stepLabel(2, 'panel.step.keys'),
-            recordingKeysSection,
-            stepLabel(3, 'panel.step.output'),
-            outputSection,
-            // Settings that are chosen once, then left alone.
-            stepLabel(4, 'panel.step.recognizer'),
-            providersSection,
-            conversionSection,
-            stepLabel(5, 'panel.step.remote'),
-            // HID key capture is implemented by the macOS helper only; the
-            // Windows helper leaves the remote's keys to the OS.
-            remoteMic?.platform === 'darwin' ? keysSection : null,
-            bindingSection,
-            remoteMicSection,
-            diagnosticsSection,
-            h('div', { className: 'stt-row' },
-              h('span', { className: 'stt-note' }, say('panel.footnote')),
-              h('span', { className: 'stt-note', style: { marginLeft: 'auto', fontFamily: MONO } },
-                say('panel.version.host', {
-                  client: PLUGIN_VERSION,
-                  host: remoteMic?.hostVersion ?? '—',
-                })),
-              remoteMic && remoteMic.hostVersion && remoteMic.hostVersion !== PLUGIN_VERSION
-                ? h('span', { className: 'stt-note', 'data-tone': 'warn' }, say('panel.version.mismatch'))
-                : null,
-            ),
+            usagePanel,
+            settingsPanel,
+            advancedPanel,
           ),
         ),
       )

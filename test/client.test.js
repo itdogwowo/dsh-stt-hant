@@ -219,6 +219,80 @@ test('the console and composer render with the shared recording-key runtime', ()
   assert.ok(String(button.props.title).includes('{') === false, 'no placeholder is left unreplaced')
 })
 
+test('the console is split into Use, Settings and Advanced areas', () => {
+  const record = loadRecord()
+  const elements = []
+  const plugin = record.factory((name) => {
+    if (name === 'react') return createReact(elements)
+    throw new Error(`unexpected require: ${name}`)
+  })
+  const { ctx, state } = createContext({ marker: true })
+  plugin.apply(ctx)
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  assert.ok(panel)
+  panel.component({ t: (key) => key })
+  const zh = state.dictionaries['stt-hant'].zh
+
+  // Three tabs, one area open at a time. The inactive areas stay mounted so
+  // switching tabs loses neither state nor the fetch already in flight.
+  const tabs = elements.filter((element) => element.props?.role === 'tab')
+  assert.deepEqual(
+    tabs.map((element) => element.children[0]),
+    [zh['tab.use'], zh['tab.settings'], zh['tab.advanced']],
+  )
+  assert.equal(tabs[0].props['aria-selected'], 'true', 'Use is the default area')
+  assert.equal(tabs[1].props['aria-selected'], 'false')
+
+  const panels = elements.filter((element) => element.props?.role === 'tabpanel')
+  assert.equal(panels.length, 3)
+  assert.equal(panels[0].props.hidden, false, 'the Use panel is visible')
+  assert.equal(panels[1].props.hidden, true, 'the Settings panel is hidden')
+  assert.equal(panels[2].props.hidden, true, 'the Advanced panel is hidden')
+
+  // The Settings area is grouped into four cards, each with its own heading.
+  for (const title of ['recordingKeys.title', 'output.title', 'section.providers', 'section.convert']) {
+    assert.ok(
+      elements.some((element) => element.children.includes(zh[title])),
+      `the Settings area renders ${zh[title]}`,
+    )
+  }
+  // Advanced keeps the optional remote and the diagnostics out of the way.
+  for (const title of ['binding.title', 'remoteMic.title', 'panel.diagnostics', 'advanced.about']) {
+    assert.ok(
+      elements.some((element) => element.children.includes(zh[title])),
+      `the Advanced area renders ${zh[title]}`,
+    )
+  }
+  // The summary strip answers "what is set up right now" in four nodes.
+  const summary = elements.filter((element) => element.props?.className === 'stt-summary-node')
+  assert.equal(summary.length, 4, 'microphone, recording key, output and region')
+})
+
+test('the conversion region is chosen by plain-language names', () => {
+  const record = loadRecord()
+  const elements = []
+  const plugin = record.factory((name) => {
+    if (name === 'react') return createReact(elements)
+    throw new Error(`unexpected require: ${name}`)
+  })
+  const { ctx, state } = createContext({ marker: true })
+  plugin.apply(ctx)
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  panel.component({ t: (key) => key })
+  const zh = state.dictionaries['stt-hant'].zh
+
+  const options = elements.filter((element) => element.props?.role === 'radio')
+  assert.equal(options.length, 4, 'one option per conversion variant')
+  assert.deepEqual(options.map((element) => element.props.title), [
+    zh['convert.variant.s2hk'],
+    zh['convert.variant.s2twp'],
+    zh['convert.variant.s2tw'],
+    zh['convert.variant.s2t'],
+  ])
+  assert.equal(options[0].props['aria-checked'], 'true', 'Hong Kong is the default')
+  assert.equal(options[1].props['aria-checked'], 'false')
+})
+
 test('every static dictionary lookup in the bundle has a zh entry', () => {
   const record = loadRecord()
   const plugin = record.factory((name) => {
