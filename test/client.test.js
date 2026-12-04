@@ -486,9 +486,11 @@ test('disposers returned by the registration effects are callable', () => {
  * @param {object} [options]
  * @param {boolean} [options.reactEffects] - run each effect body once.
  * @param {object} [options.react] - a React stand-in to use instead of the default one.
+ * @param {object} [options.audio] - the audio globals of `fakeAudio()`, so a key can record.
+ * @param {object} [options.clipboard] - a clipboard stub with `writeText`.
  * @returns the plugin factory plus the listeners the page installed.
  */
-function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource, userAgent = '', react } = {}) {
+function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource, userAgent = '', react, audio, clipboard } = {}) {
   let record
   const listeners = new Map()
   const window = {
@@ -511,7 +513,15 @@ function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchIm
   const sandbox = {
     window,
     document: { visibilityState: 'visible', hidden: false, addEventListener: () => {}, removeEventListener: () => {} },
-    navigator: { userAgent, mediaDevices: { enumerateDevices: async () => [] } },
+    navigator: {
+      userAgent,
+      mediaDevices: { enumerateDevices: async () => [], getUserMedia: audio?.getUserMedia },
+      clipboard,
+    },
+    MediaRecorder: audio?.MediaRecorder,
+    AudioContext: audio?.AudioContext,
+    OfflineAudioContext: audio?.OfflineAudioContext,
+    Blob,
     performance: { now: () => Date.now() },
     fetch: fetchImpl,
     EventSource,
@@ -537,6 +547,41 @@ function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchIm
 /** Let pending promises (a catalog fetch, a settings POST) settle. */
 async function settle(turns = 4) {
   for (let turn = 0; turn < turns; turn++) await new Promise((resolve) => setImmediate(resolve))
+}
+
+/**
+ * Just enough of the browser's audio API for the recording path to run in the
+ * sandbox: a microphone stream that yields one second of silence, so a bound
+ * key can record, stop and deliver a transcript end to end.
+ */
+function fakeAudio() {
+  const track = { stop() {}, addEventListener() {} }
+  const context = () => ({
+    createAnalyser: () => ({ fftSize: 256, getFloatTimeDomainData() {} }),
+    createMediaStreamSource: () => ({ connect() {} }),
+    decodeAudioData: async () => ({ duration: 1 }),
+    close: async () => {},
+    state: 'running',
+  })
+  return {
+    getUserMedia: async () => ({ getTracks: () => [track] }),
+    MediaRecorder: class MediaRecorder {
+      constructor(stream) { this.stream = stream; this.state = 'inactive'; this.mimeType = 'audio/webm' }
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['audio'], { type: this.mimeType }) })
+        queueMicrotask(() => this.onstop?.())
+      }
+    },
+    AudioContext: function AudioContext() { return context() },
+    OfflineAudioContext: function OfflineAudioContext() {
+      return {
+        createBufferSource: () => ({ connect() {}, start() {} }),
+        startRendering: async () => ({ getChannelData: () => new Float32Array(16000) }),
+      }
+    },
+  }
 }
 
 /**
@@ -1369,6 +1414,129 @@ test('no element passes a list of children as a single child', () => {
   }
   elements.filter((element) => element.type === 'section').forEach(visit)
   assert.deepEqual(offenders, [])
+})
+
+test('a bound key delivers the transcript to the chosen output: draft, focused window or clipboard', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const press = {
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  }
+  /** Press the bound key once to record and again to stop, then report where the text went. */
+  const dictate = async (storage) => {
+    const delivered = { draft: [], focused: [], clipboard: [] }
+    const speech = createSpeech()
+    speech.transcribe = async () => ({ ok: true, value: { text: '你好。', audioSeconds: 1, inferenceSeconds: 0 } })
+    const { plugin, listeners } = loadSandbox({
+      storage,
+      speech,
+      // The composer registers its insertion target in an effect.
+      reactEffects: true,
+      audio: fakeAudio(),
+      clipboard: { writeText: async (text) => { delivered.clipboard.push(text) } },
+      fetchImpl: async (path, init = {}) => {
+        const url = String(path)
+        const body = url.includes('/stt-hant/convert')
+          ? { text: '你好。' }
+          : url.includes('/stt-hant/inject')
+            ? (delivered.focused.push(JSON.parse(String(init.body)).text), { ok: true })
+            : {}
+        return { ok: true, status: 200, json: async () => body }
+      },
+    })
+    const { ctx, state } = createContext(speech)
+    ctx.inject = (deps, callback) => {
+      if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+      if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+      return callback({ effect: ctx.effect })
+    }
+    plugin.apply(ctx)
+    // The composer must be mounted: it is what gives the "draft" output a
+    // place to insert into (without it the draft falls back to the clipboard).
+    state.slots.find((row) => row.entry?.name === 'conversation.input.left').component({
+      t: (name) => name,
+      inputActions: { captureInsertion: () => 'span', insertText: (text) => { delivered.draft.push(text); return true } },
+    })
+    const onDown = [...(listeners.get('keydown') ?? [])][0]
+    onDown(press)
+    await settle()
+    onDown(press)
+    await settle(8)
+    return delivered
+  }
+  const binding = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }
+
+  // One three-way choice, honoured where the text leaves the plugin.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'draft' }),
+    { draft: ['你好'], focused: [], clipboard: [] },
+  )
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'focused' }),
+    { draft: [], focused: ['你好'], clipboard: [] },
+  )
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'clipboard' }),
+    { draft: [], focused: [], clipboard: ['你好'] },
+  )
+  // The old copy flag still means "copy", and the focused window still beats it.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.record.copy': '1' }),
+    { draft: [], focused: [], clipboard: ['你好'] },
+  )
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.record.copy': '1', 'dsh-stt-hant.output.mode': 'focused' }),
+    { draft: [], focused: ['你好'], clipboard: [] },
+  )
+})
+
+test('the remote microphone card runs scan, bind and enable in one place', async () => {
+  const remote = { name: '小米藍牙語音遙控器', serial: 'C0:5D:39:F8:3B:7E' }
+  const status = { support: 'supported', enabled: false, phase: 'idle', device: 'RC003', binding: remote }
+  const { elements, requests, zh, render } = mountConsole({
+    storage: { 'dsh-stt-hant.remoteMic': '0' },
+    respond: (url) => {
+      if (url.includes('/stt-hant/remote/devices')) return { devices: [remote] }
+      if (url.includes('/stt-hant/remote/bind')) return status
+      return {}
+    },
+  })
+  await settle()
+  render()
+  // Re-read the card after every render: the element log is rebuilt each time.
+  const card = () => elements.find((element) => element.props?.id === 'stt-hant-device-remote')
+  const button = (text) => treeFind(card(), (element) => element.type === 'button' && element.children.includes(text))
+
+  // Scan, then bind the one remote the scan found.
+  assert.ok(button(zhLabel(zh, 'binding.scan')), 'the card offers the scan')
+  assert.ok(!button(zhLabel(zh, 'remoteMic.enable')), 'nothing can be enabled before a remote is bound')
+  button(zh['binding.scan']).props.onClick()
+  await settle()
+  render()
+  const bind = button(`${zh['binding.bind']}：${remote.name}`)
+  assert.ok(bind, 'the scan lists the remote to bind')
+  bind.props.onClick()
+  await settle()
+  render()
+
+  // Bound: unbind, or enable — the two actions this state calls for.
+  assert.ok(button(zhLabel(zh, 'binding.unbind')), 'a bound remote can be unbound')
+  assert.ok(treeHasText(card(), zh['binding.bound'].replace('{name}', remote.name).replace('{serial}', remote.serial)))
+  const enable = button(zhLabel(zh, 'remoteMic.enable'))
+  assert.ok(enable, 'and enabled')
+  enable.props.onClick()
+  await settle()
+
+  // The scan only reads; binding and enabling write.
+  const at = (path, method = 'POST') => requests.findIndex((row) => row.method === method && row.url.includes(path))
+  const scanned = at('/stt-hant/remote/devices', 'GET')
+  const boundAt = at('/stt-hant/remote/bind')
+  const enabledAt = at('/stt-hant/remote-mic/enabled')
+  assert.ok(scanned >= 0 && boundAt > scanned && enabledAt > boundAt, 'scan, then bind, then enable')
+  assert.deepEqual(
+    plain(requests.filter((row) => row.url.includes('/stt-hant/remote-mic/enabled')).map((row) => row.body)),
+    [{ enabled: true }],
+  )
 })
 
 test('every stt- class the components use is defined in the stylesheet', () => {
