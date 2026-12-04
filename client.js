@@ -320,6 +320,26 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // A key belongs to exactly one row. The panel removes a key from every other
+    // slot when it is captured, but a stale storage (an older bundle, a hand
+    // edited profile) could still list one key in two rows — the console would
+    // then show the same chip twice, which reads as a duplicate binding.
+    // `match()` claims remote first, then the microphone keys, then the
+    // dedicated stop key, so normalise to that same order once on load.
+    {
+      const claimed = []
+      for (const which of ['remote', 'toggle', 'stop']) {
+        const kept = recordingKeys[which].filter(
+          (binding) => !claimed.some((owned) => sameBinding(owned, binding)),
+        )
+        if (kept.length !== recordingKeys[which].length) {
+          recordingKeys[which] = kept
+          store.write(SLOT_STORAGE[which], kept.length === 0 ? '' : JSON.stringify(kept))
+        }
+        for (const binding of kept) claimed.push(binding)
+      }
+    }
+
     /**
      * One microphone recording, shared by every trigger. It reads the device the
      * console shows, transcribes with the selected provider, applies the
@@ -1249,6 +1269,7 @@ window.__ModuleLoader__.load({
       'mic.bridgeSelected': '目前用 BlackHole 當麥克風：請確認 open-voice-bridge 正在執行，並用「按住說話」的遙控器鍵觸發。',
 
       'keys.label': '錄音鍵',
+      'keys.row.remote': '遙控器語音鍵',
       'keys.mode': '錄音方式',
       'keys.mode.toggle': '切換',
       'recordingKeys.hold': '按住說話',
@@ -1512,6 +1533,7 @@ window.__ModuleLoader__.load({
       'mic.bridgeSelected': 'Using BlackHole as the microphone: keep open-voice-bridge running and trigger recording with the remote’s push-to-talk key.',
 
       'keys.label': 'Recording key',
+      'keys.row.remote': 'Remote voice key',
       'keys.mode': 'Recording mode',
       'keys.mode.toggle': 'Toggle',
       'recordingKeys.hold': 'Push to talk',
@@ -3467,32 +3489,40 @@ window.__ModuleLoader__.load({
 
       /**
        * One microphone's recording key: the bound keys as chips, one button that
-       * binds another (or cancels while listening), and a quiet clear.
+       * binds another (or cancels while listening), and a quiet clear. The label
+       * is per row, because the system microphone's row and the remote
+       * microphone's own button row are different things: two rows titled the
+       * same "錄音鍵" read as duplicates.
        */
-      const keyRow = ({ id, which, disabled = false }) => {
+      const keyRow = ({ id, which, label = 'keys.label', disabled = false }) => {
         const bindings = keysState[which]
         const listening = keysState.learning === which
         const full = bindings.length >= slotCap(which)
         return h('div', { className: 'stt-setting' },
-          h('span', { className: 'stt-setting-label', id }, say('keys.label')),
+          h('span', { className: 'stt-setting-label', id }, say(label)),
           h('div', { className: 'stt-setting-body' },
             h('div', { className: 'stt-row' },
               h('div', { className: 'stt-grow' }, keyChips(which, id)),
               h('div', { className: 'stt-binding-actions' },
-                h('button', {
-                  type: 'button',
-                  className: 'stt-btn',
-                  'data-active': listening ? 'true' : 'false',
-                  // With no key yet, binding one is this card's primary action.
-                  'data-primary': bindings.length === 0 ? 'true' : 'false',
-                  disabled: !listening && (disabled || full),
-                  onClick: () => {
-                    if (listening) recordingKeys.cancelLearning()
-                    else recordingKeys.learn(which)
-                  },
-                }, listening
-                  ? say('recordingKeys.listening')
-                  : bindings.length === 0 ? say('remote.bind') : say('recordingKeys.addKey')),
+                // No "bind another" once the row is full: a disabled button that
+                // says the same thing reads as a live action, and the remote row
+                // never takes a second key anyway.
+                !full || listening
+                  ? h('button', {
+                      type: 'button',
+                      className: 'stt-btn',
+                      'data-active': listening ? 'true' : 'false',
+                      // With no key yet, binding one is this card's primary action.
+                      'data-primary': bindings.length === 0 ? 'true' : 'false',
+                      disabled: disabled,
+                      onClick: () => {
+                        if (listening) recordingKeys.cancelLearning()
+                        else recordingKeys.learn(which)
+                      },
+                    }, listening
+                      ? say('recordingKeys.listening')
+                      : bindings.length === 0 ? say('remote.bind') : say('recordingKeys.addKey'))
+                  : null,
                 bindings.length > 0
                   ? h('button', {
                       type: 'button', className: 'stt-btn',
@@ -4014,7 +4044,7 @@ window.__ModuleLoader__.load({
           : null,
         // The remote's own voice button: it records from the remote's own
         // microphone whenever the ATVV helper can take it.
-        keyRow({ id: 'stt-hant-key-remote', which: 'remote', disabled: !remoteMicSupported }),
+        keyRow({ id: 'stt-hant-key-remote', which: 'remote', label: 'keys.row.remote', disabled: !remoteMicSupported }),
         h('p', { className: 'stt-note' },
           say(remoteMicOwnsKey() ? 'remoteMic.keyOwns' : 'remoteMic.keyFallback')),
         keysState.learning === 'remote'

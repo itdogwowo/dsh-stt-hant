@@ -784,12 +784,23 @@ test('the remote microphone carries its own recording key, separate from the mic
   panel.component({ t: (key) => key })
   // The remote microphone's card renders its own key row, below the shared one.
   // The remote microphone card has its own key row, separate from the system
-  // microphone's row above it; both rows carry the same label.
+  // microphone's row above it. The two rows carry different labels: two rows
+  // titled the same "錄音鍵" read as duplicated bindings.
   const labelIndex = elements.findIndex((element) => element.props?.id === 'stt-hant-key-remote')
   assert.ok(labelIndex >= 0, 'the remote microphone card has a recording-key row')
   assert.ok(
     elements.some((element, at) => at < labelIndex && element.props?.id === 'stt-hant-key-system'),
     'the system microphone card has its own row first',
+  )
+  const labelOf = (id) => {
+    const label = elements.find((element) => element.props?.id === id)
+    return label.children[0]
+  }
+  assert.equal(labelOf('stt-hant-key-system'), zh['keys.label'], 'the microphone row is the recording key')
+  assert.equal(labelOf('stt-hant-key-remote'), zh['keys.row.remote'], 'the remote row is the remote voice key')
+  assert.notEqual(
+    labelOf('stt-hant-key-system'), labelOf('stt-hant-key-remote'),
+    'and the two rows are not labelled the same',
   )
   const bindButton = elements.slice(labelIndex).find(
     (element) => element.type === 'button' && element.children.includes(zh['remote.bind']),
@@ -808,6 +819,39 @@ test('the remote microphone carries its own recording key, separate from the mic
   assert.equal(stored[0].code, 'ControlRight', 'the remote’s own button is the key')
   // One key serves one slot, so the microphone keys no longer claim it.
   assert.equal(storage['dsh-stt-hant.remote.start'], undefined, 'the microphone slot drops the key')
+})
+
+test('a stale storage that lists one key in two rows is normalised on load', () => {
+  // An older bundle (or a hand-edited profile) could leave the same key in both
+  // the microphone row and the remote microphone row; the console would then
+  // show the same chip twice, which reads as a duplicate binding.
+  const rightCtrl = { key: 'Control', code: 'ControlRight', ctrl: true, alt: false, shift: false, meta: false, label: '⌃Control · ControlRight' }
+  const storage = {
+    'dsh-stt-hant.remote.start': JSON.stringify([rightCtrl]),
+    'dsh-stt-hant.remote.voice': JSON.stringify([rightCtrl]),
+  }
+  const speech = createSpeech()
+  const elements = []
+  const { plugin } = loadSandbox({ storage, speech, reactRecords: elements })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const zh = state.dictionaries['stt-hant'].zh
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  panel.component({ t: (key) => key })
+
+  // `match()` claims the remote row first, so that is the row that keeps it.
+  assert.equal(storage['dsh-stt-hant.remote.voice'], JSON.stringify([rightCtrl]), 'the remote row keeps the key')
+  assert.equal(storage['dsh-stt-hant.remote.start'], undefined, 'the microphone row drops the key')
+  assert.equal(
+    elements.filter((element) => element.props?.className === 'stt-chip').length, 1,
+    'the console shows the key once',
+  )
+  assert.ok(elements.some((element) => element.children.includes(zh['remote.unbound'])), 'and the empty row says so')
 })
 
 test('the remote microphone’s key falls back to the selected microphone while ATVV is off', async () => {
