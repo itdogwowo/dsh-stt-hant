@@ -490,12 +490,14 @@ window.__ModuleLoader__.load({
       return known[kind] ?? errorText(failure)
     }
 
-    function setRemoteMicNotice(text) {
+    function setRemoteMicNotice(text, tone = 'info') {
       remoteMicRuntime.notice = text
+      remoteMicRuntime.noticeTone = tone
       notifyRemoteMicRuntime()
       window.setTimeout(() => {
         if (remoteMicRuntime.notice === text) {
           remoteMicRuntime.notice = null
+          remoteMicRuntime.noticeTone = null
           notifyRemoteMicRuntime()
         }
       }, 3_500)
@@ -694,6 +696,7 @@ window.__ModuleLoader__.load({
       refs: 0,
       seq: 0,
       notice: null,
+      noticeTone: null,
       stream: null,
       transport: 'connecting',
       selection: null,
@@ -782,7 +785,7 @@ window.__ModuleLoader__.load({
       if (remoteMicRuntime.seen.has(transcript.id)) return
       remoteMicRuntime.seen.add(transcript.id)
       if (transcript.error) {
-        setRemoteMicNotice(`辨識失敗：${transcript.error}`)
+        setRemoteMicNotice(`辨識失敗：${transcript.error}`, 'error')
         void fetchJson('/stt-hant/telemetry', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -791,7 +794,7 @@ window.__ModuleLoader__.load({
         return
       }
       if (typeof transcript.text !== 'string' || transcript.text === '') {
-        setRemoteMicNotice('冇辨識到文字（太短或太大聲）')
+        setRemoteMicNotice('冇辨識到文字（太短或太大聲）', 'error')
         void fetchJson('/stt-hant/telemetry', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -801,7 +804,7 @@ window.__ModuleLoader__.load({
       const timings = transcript.timings ?? {}
       const cleaned = cleanTranscript(transcript.text)
       if (cleaned === '' && typeof transcript.text === 'string') {
-        setRemoteMicNotice('冇辨識到文字（太短或太大聲）')
+        setRemoteMicNotice('冇辨識到文字（太短或太大聲）', 'error')
       }
       const result = {
         hant: cleaned,
@@ -1476,17 +1479,16 @@ window.__ModuleLoader__.load({
       'error.deviceMissing': '找不到選定的麥克風，請改選其他裝置。',
       'error.unknown': '發生未預期的錯誤。',
 
-      'remoteVoice.idle': '遙控器麥克風：未啟用（點擊開啟面板）',
-      'remoteVoice.ready': '遙控器麥克風：已連線',
-      'remoteVoice.recording': '遙控器麥克風：收音中',
-      'remoteVoice.error': '遙控器麥克風：錯誤',
-      'remoteVoice.unavailable': '遙控器麥克風：不可用',
-      'remoteVoice.micRecording': '錄音中…',
+      // The composer chip: one constant label, one glyph that carries activity.
+      'remoteVoice.label': '語音輸入',
       'remoteVoice.inserted': '已插入草稿',
-      'remoteVoice.micError': '麥克風錯誤',
       'remoteVoice.noKey': '未設定（到面板的「設備」綁定）',
-      'remoteVoice.tip': '收音設備：{device}｜錄音鍵：{key}｜遙控器：{remote}。點擊開啟面板。',
-      'remoteVoice.state.busy': '連線中',
+      'remoteVoice.remoteSource': '遙控器麥克風',
+      'remoteVoice.tip': '語音輸入｜收音：{device}｜錄音鍵：{key}。點擊開啟面板。',
+      'remoteVoice.tipRecording': '錄音中｜收音：{device}。點擊開啟面板。',
+      'remoteVoice.tipWorking': '辨識中…點擊開啟面板。',
+      'remoteVoice.tipDone': '完成。點擊開啟面板。',
+      'remoteVoice.tipError': '出錯：{message}｜點擊開啟面板。',
     }
 
     /** English dictionary; mirrors the key set of `zh` exactly (a test enforces it). */
@@ -1747,17 +1749,16 @@ window.__ModuleLoader__.load({
       'error.deviceMissing': 'The selected microphone is unavailable; choose another device.',
       'error.unknown': 'An unexpected error occurred.',
 
-      'remoteVoice.idle': 'Remote microphone: off (click to open the console)',
-      'remoteVoice.ready': 'Remote microphone: connected',
-      'remoteVoice.recording': 'Remote microphone: recording',
-      'remoteVoice.error': 'Remote microphone: error',
-      'remoteVoice.unavailable': 'Remote microphone: unavailable',
-      'remoteVoice.micRecording': 'Recording…',
+      // The composer chip: one constant label, one glyph that carries activity.
+      'remoteVoice.label': 'Voice input',
       'remoteVoice.inserted': 'Inserted',
-      'remoteVoice.micError': 'Microphone error',
       'remoteVoice.noKey': 'Not set (bind one under Devices in the console)',
-      'remoteVoice.tip': 'Input device: {device} | Recording key: {key} | Remote: {remote}. Click to open the console.',
-      'remoteVoice.state.busy': 'connecting',
+      'remoteVoice.remoteSource': 'Remote microphone',
+      'remoteVoice.tip': 'Voice input · Input: {device} · Key: {key}. Click to open the console.',
+      'remoteVoice.tipRecording': 'Recording · Input: {device}. Click to open the console.',
+      'remoteVoice.tipWorking': 'Transcribing… Click to open the console.',
+      'remoteVoice.tipDone': 'Done. Click to open the console.',
+      'remoteVoice.tipError': 'Error: {message} · Click to open the console.',
     }
 
     /** Fill `{name}` placeholders the same way the Host translator does. */
@@ -2147,6 +2148,36 @@ window.__ModuleLoader__.load({
       }
       .stt-icon { width: 15px; height: 15px; display: block; flex: 0 0 auto; }
 
+      /* Composer chip: a constant label and one 14 px state glyph. Every state
+         keeps the same label and the same glyph box, so a recording that moves
+         through idle → recording → recognizing → inserted never resizes the
+         composer row. Activity lives in the glyph, never in a second status
+         line. */
+      .stt-voice { appearance: none; display: inline-flex; align-items: center; gap: 6px;
+        height: 24px; padding: 0 8px 0 6px; border: 0; border-radius: 8px;
+        background: transparent; color: var(--dsw-alias-label-secondary);
+        font: inherit; font-size: 11.5px; font-weight: 500; line-height: 1;
+        white-space: nowrap; cursor: pointer; flex: 0 0 auto;
+        transition: background .14s ease, color .14s ease; }
+      .stt-voice:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,
+        var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+      @media (hover: hover) {
+        .stt-voice:hover { background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2));
+          color: var(--dsw-alias-label-primary); }
+      }
+      .stt-voice[data-state='recording'] .stt-voice-glyph,
+      .stt-voice[data-state='error'] .stt-voice-glyph { color: var(--dsw-alias-state-error-primary); }
+      .stt-voice-glyph { width: 14px; height: 14px; display: inline-flex;
+        align-items: center; justify-content: center; flex: 0 0 auto; }
+      .stt-voice-glyph svg { display: block; width: 14px; height: 14px; }
+      .stt-voice-label { line-height: 1; }
+      .stt-voice-spinner { width: 11px; height: 11px; box-sizing: border-box;
+        border-radius: 999px; border: 1.6px solid color-mix(in srgb, currentColor 28%, transparent);
+        border-top-color: currentColor; animation: stt-voice-spin .9s linear infinite; }
+      @keyframes stt-voice-spin { to { transform: rotate(360deg); } }
+      .stt-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0;
+        margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
       .stt-select { height: 32px; padding: 0 10px; border-radius: 10px; min-width: 0;
         border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
         background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary);
@@ -2167,8 +2198,6 @@ window.__ModuleLoader__.load({
         border: 0; border-radius: 999px; font-size: 11.5px; font-weight: 550; line-height: 1;
         color: var(--stt-tone, var(--dsw-alias-label-secondary));
         background: color-mix(in srgb, var(--stt-tone, var(--dsw-alias-label-secondary)) 12%, transparent); }
-      .stt-pill .stt-dot { background: currentColor; }
-      .stt-dot { width: 6px; height: 6px; border-radius: 999px; display: inline-block; flex: 0 0 auto; }
       .stt-glyph { width: 13px; height: 13px; display: block; flex: 0 0 auto; }
 
       /* Recognizers */
@@ -2365,7 +2394,8 @@ window.__ModuleLoader__.load({
         font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
         opacity: .8; }
       @media (prefers-reduced-motion: reduce) {
-        .stt-btn, .stt-progress > span { transition: none; }
+        .stt-btn, .stt-voice, .stt-progress > span { transition: none; }
+        .stt-voice-spinner { animation: none; }
       }
     `
 
@@ -2396,13 +2426,15 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function MicIcon({ size }) {
+    function MicIcon({ size, filled = false }) {
       return h('svg', {
         width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true', style: { display: 'block' },
       },
         h('path', {
           d: 'M12 15.5a3.75 3.75 0 0 0 3.75-3.75V6a3.75 3.75 0 1 0-7.5 0v5.75A3.75 3.75 0 0 0 12 15.5Z',
-          stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round',
+          fill: filled ? 'currentColor' : 'none',
+          stroke: filled ? 'none' : 'currentColor', strokeWidth: filled ? undefined : 1.7,
+          strokeLinejoin: 'round',
         }),
         h('path', { d: 'M5.75 11.75a6.25 6.25 0 0 0 12.5 0M12 18v3', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }),
       )
@@ -2429,10 +2461,6 @@ window.__ModuleLoader__.load({
     }
 
     // ───────────────────── presentation pieces ─────────────────────
-    function Dot({ tone }) {
-      return h('span', { className: 'stt-dot', style: { background: TONE[tone] ?? TONE.muted } })
-    }
-
     function StatusGlyph({ tone }) {
       const color = 'currentColor'
       if (tone === 'success') {
@@ -2533,10 +2561,41 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Compact composer control. It shows the current input device and the
-     * recording key (a microphone alone is a complete setup), opens the console
-     * on click, and registers the composer's inputActions so finished utterances
-     * are inserted into the draft even when the sidebar console is not open.
+     * The composer's single state channel. It is the only part of the chip that
+     * changes while a recording moves through its phases: a microphone at rest,
+     * a filled red microphone while recording, a spinner while recognizing, a
+     * check when the text landed, and an alert on failure. Shape carries the
+     * state as well as colour, so it never depends on a red/green palette.
+     */
+    function VoiceGlyph({ view }) {
+      if (view === 'working') return h('span', { className: 'stt-voice-spinner' })
+      if (view === 'done') {
+        return h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+          h('path', {
+            d: 'M3 8.4 6.4 11.7 13 4.5', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round',
+          }))
+      }
+      if (view === 'error') {
+        return h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+          h('path', {
+            d: 'M8 1.8 14.4 13H1.6L8 1.8Z', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.5, strokeLinejoin: 'round',
+          }),
+          h('path', {
+            d: 'M8 5.8v3.4M8 11.2v.2', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.6, strokeLinecap: 'round',
+          }))
+      }
+      return h(MicIcon, { size: 14, filled: view === 'recording' })
+    }
+
+    /**
+     * Compact composer control. One fixed label — “Voice input” — and one
+     * 14 px glyph: activity changes only the glyph, so the composer row never
+     * changes width and the chip never shows a second, competing status. The
+     * input device and the recording key live in the tooltip and in the
+     * console; the remote microphone's transport state stays in the console.
      */
     function RemoteVoiceControl({ t, inputActions }) {
       const say = useCallback((key, params) => {
@@ -2545,14 +2604,19 @@ window.__ModuleLoader__.load({
         if (typeof text !== 'string' || text === key) text = interpolate(zh[key] ?? key, params)
         return text
       }, [t])
-      const [snapshot, setSnapshot] = useState({
+      const [remote, setRemote] = useState({
         status: remoteMicRuntime.status,
-        unavailable: remoteMicRuntime.unavailable,
+        notice: remoteMicRuntime.notice,
+        noticeTone: remoteMicRuntime.noticeTone,
       })
       useEffect(() => {
         const release = retainRemoteMicRuntime()
         const unsubscribe = subscribeRemoteMicRuntime(() => {
-          setSnapshot({ status: remoteMicRuntime.status, unavailable: remoteMicRuntime.unavailable })
+          setRemote({
+            status: remoteMicRuntime.status,
+            notice: remoteMicRuntime.notice,
+            noticeTone: remoteMicRuntime.noticeTone,
+          })
         })
         return () => { unsubscribe(); release() }
       }, [])
@@ -2579,73 +2643,64 @@ window.__ModuleLoader__.load({
       // console panel happens to be open.
       useEffect(() => retainGlobalKeys(), [])
 
-      const status = snapshot.status
-      const phase = status?.phase ?? 'idle'
       const micPhase = mic.phase
-      // The control reports the device the recording keys use, not whether a
+      const remotePhase = remote.status?.phase ?? 'idle'
+      // One voice, one state: whichever microphone is capturing, the composer
+      // reports the same activity. A remote that is merely reconnecting never
+      // turns the chip red — that is not this control's failure.
+      const recording = micPhase === 'recording' || remotePhase === 'recording'
+      const working = micPhase === 'requesting' || micPhase === 'transcribing'
+      // The local recording wins over a remote notice that is still fading out:
+      // a new, healthy take must not inherit the previous failure's alert.
+      const view = recording ? 'recording'
+        : micPhase === 'error' ? 'error'
+          : working ? 'working'
+            : micPhase === 'feedback' ? 'done'
+              : remote.noticeTone === 'error' ? 'error'
+                : 'idle'
+
+      // The tooltip reports the device the recording keys use, not whether a
       // remote happens to be bound: a microphone alone is a complete setup.
       const device = useMicrophoneLabel() || say('mic.default')
       // Every bound trigger, so the tooltip shows both the keyboard key and the
-      // remote's button when the user bound one of each. The remote microphone's
-      // own key is listed too: it falls back to this microphone when ATVV is off.
+      // remote's button when the user bound one of each.
       const keyLabels = [...(keys.toggle.length > 0 ? keys.toggle : keys.stop), ...keys.remote]
         .map((binding) => binding.label)
       const keyText = keyLabels.length > 0 ? keyLabels.join(' / ') : say('remoteVoice.noKey')
-      const remoteText = snapshot.unavailable
-        ? say('remoteVoice.unavailable')
-        : status === null
-          ? say('remoteVoice.idle')
-          : phase === 'ready'
-            ? say('remoteVoice.ready')
-            : phase === 'recording'
-              ? say('remoteVoice.recording')
-              : phase === 'error'
-                ? say('remoteVoice.error')
-                : phase === 'provisioning' || phase === 'starting' || phase === 'reconnecting'
-                  ? say('remoteVoice.state.busy')
-                  : say('remoteVoice.idle')
-      // The dot reports the microphone path, not the optional remote: a remote
-      // that is reconnecting must not make a perfectly usable microphone look
-      // broken. Remote state stays in the tooltip and in the console card.
-      const tone = micPhase === 'recording'
-        ? 'accent'
-        : micPhase === 'requesting' || micPhase === 'transcribing'
-          ? 'warn'
-          : micPhase === 'error'
-            ? 'error'
-            : micPhase === 'feedback'
-              ? 'success'
-              : phase === 'ready' || phase === 'recording'
-                ? 'success'
-                : 'muted'
-      const text = remoteMicRuntime.notice
-        ?? (micPhase === 'recording'
-          ? say('remoteVoice.micRecording')
-          : micPhase === 'requesting'
-            ? say('record.requesting')
-            : micPhase === 'transcribing'
-              ? say('record.transcribing')
-              : micPhase === 'feedback'
-                ? say('remoteVoice.inserted')
-                : micPhase === 'error'
-                  ? say('remoteVoice.micError')
-                  : device)
-      const label = say('remoteVoice.tip', { device, key: keyText, remote: remoteText })
+      const source = remotePhase === 'recording' ? say('remoteVoice.remoteSource') : device
+      const failure = micPhase === 'error' ? mic.error : remote.notice
+      const title = view === 'recording'
+        ? say('remoteVoice.tipRecording', { device: source })
+        : view === 'working'
+          ? say('remoteVoice.tipWorking')
+          : view === 'done'
+            ? say('remoteVoice.tipDone')
+            : view === 'error'
+              ? say('remoteVoice.tipError', { message: failure || say('error.unknown') })
+              : say('remoteVoice.tip', { device, key: keyText })
+      // The long notices still reach assistive tech even though the visible
+      // chip stays quiet; sighted users get the same text in the tooltip.
+      const live = micPhase === 'error' ? mic.error : (remote.notice ?? '')
       // The composer lives outside the console panel, so it carries its own copy
       // of the stylesheet; two copies are inert and keep both surfaces styled.
       return h(React.Fragment, null,
         h(Styles),
         h('button', {
           type: 'button',
-          className: 'stt-btn',
-          'data-small': 'true',
-          title: label,
-          'aria-label': label,
-          style: { display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 8px' },
+          className: 'stt-voice',
+          'data-state': view,
+          title,
+          'aria-label': title,
           onClick: () => { openSpeechPanel() },
-        }, h(Dot, { tone }), h('span', {
-          style: { fontSize: 11, maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-        }, text)),
+        },
+          h('span', { className: 'stt-voice-glyph', 'aria-hidden': 'true' }, h(VoiceGlyph, { view })),
+          h('span', { className: 'stt-voice-label' }, say('remoteVoice.label')),
+        ),
+        // Outside the button: a live region inside an interactive control is
+        // flattened by the accessibility tree, so the notice would go unheard.
+        live === '' ? null : h('span', {
+          className: 'stt-visually-hidden', role: 'status', 'aria-live': 'polite',
+        }, live),
       )
     }
 

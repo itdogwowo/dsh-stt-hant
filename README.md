@@ -107,10 +107,14 @@ that thing is *changed*. Folded details keep the long explanations out of the
 way, and the tab choice is remembered (a remembered “advanced” tab from an
 earlier build opens **Devices**).
 
-The composer's small control reports the current input device and the recording
-key instead of a remote status: with only a microphone it is a complete setup.
-The remote microphone (ATVV), binding included, is an optional extra on
-top of this.
+The composer's small control is one fixed chip — a microphone glyph and the
+words “Voice input”. Activity changes only the glyph (a filled red microphone
+while recording, a spinner while recognizing, a check when the text landed, an
+alert on failure), so the composer row never changes width and the chip never
+shows two competing statuses. The input device and the recording key are in its
+tooltip and in the console; the remote microphone's transport state stays in
+the console card. The remote microphone (ATVV), binding included, is an optional
+extra on top of this.
 
 ## Remote microphone
 
@@ -148,10 +152,12 @@ list. The plugin therefore ships a small native helper per platform:
   microphone, so one press never records (and inserts) the same words twice. With
   ATVV off or unavailable the key falls back to the microphone chosen in the
   console, so it keeps working.
-- A compact control in the composer shows the current input device and recording
-  key, keeps the remote-mic pipeline alive while you are in a conversation, and
-  inserts the finished transcript into the draft (falling back to the clipboard
-  if the draft changed), so the remote works without opening the console.
+- A compact control in the composer is one fixed “Voice input” chip whose glyph
+  alone reports activity — recording, recognizing, inserted, failed — while the
+  device and key live in its tooltip and the console. It keeps the remote-mic
+  pipeline alive while you are in a conversation, and inserts the finished
+  transcript into the draft (falling back to the clipboard if the draft
+  changed), so the remote works without opening the console.
 - The recording keys do not care where the key event came from: a paired
   remote's buttons reach the page as ordinary keyboard events, so the same
   binding records from the keyboard or the remote, with the microphone selected

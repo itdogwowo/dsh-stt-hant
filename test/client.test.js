@@ -248,8 +248,8 @@ test('the console and composer render with the shared recording-key runtime', ()
   assert.deepEqual(destinations.map((element) => element.children[0]),
     [zhLabel(zh, 'output.draft'), zhLabel(zh, 'output.focused'), zhLabel(zh, 'output.clipboard')])
 
-  // Re-run the composer with its own recorder: the control must report the
-  // device and the key in its tooltip instead of a remote binding state.
+  // Re-run the composer with its own recorder: one fixed label, one state
+  // glyph; the device and the key live in the tooltip, not in the chip.
   const composerPlugin = record.factory((name) => {
     if (name === 'react') return createReact(composerElements)
     throw new Error(`unexpected require: ${name}`)
@@ -263,10 +263,68 @@ test('the console and composer render with the shared recording-key runtime', ()
     inputActions: { captureInsertion: () => null, insertText: () => true },
   }))
 
-  const button = composerElements.find((element) => element.type === 'button' && element.props.className === 'stt-btn')
+  const button = composerElements.find((element) => element.type === 'button' && element.props.className === 'stt-voice')
   assert.ok(button, 'the composer renders its control button')
+  assert.equal(button.props['data-state'], 'idle', 'an idle composer starts on the resting glyph')
+  assert.ok(hasText(composerElements, zh, 'remoteVoice.label'), 'the chip has one constant label')
+  assert.ok(!composerElements.some((element) => element.props?.className === 'stt-dot'),
+    'the composer has no colour-coded status dot')
   assert.match(button.props.title, new RegExp(zhLabel(zh, 'mic.default').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the tooltip names the input device')
   assert.ok(String(button.props.title).includes('{') === false, 'no placeholder is left unreplaced')
+})
+
+test('the composer chip moves through recording, recognizing and done without changing its label', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const press = {
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  }
+  const elements = []
+  const react = createLiveReact(elements)
+  const speech = createSpeech()
+  speech.transcribe = async () => ({ ok: true, value: { text: '你好。', audioSeconds: 1, inferenceSeconds: 0 } })
+  const { plugin, listeners } = loadSandbox({
+    storage: { 'dsh-stt-hant.remote.start': JSON.stringify([key]) },
+    speech, react, reactEffects: true, audio: fakeAudio(),
+    fetchImpl: async (path) => ({
+      ok: true, status: 200,
+      json: async () => (String(path).includes('/stt-hant/convert') ? { text: '你好。' } : {}),
+    }),
+  })
+  const { ctx, state } = createContext(speech)
+  plugin.apply(ctx)
+  const composer = state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  assert.ok(composer)
+  const props = {
+    t: (name) => name,
+    inputActions: { captureInsertion: () => null, insertText: () => true },
+  }
+  const chip = () => elements.find((element) => element.type === 'button' && element.props.className === 'stt-voice')
+  const label = () => elements
+    .filter((element) => element.props?.className === 'stt-voice-label')
+    .map((element) => element.children[0])
+  const text = state.dictionaries['stt-hant'].zh['remoteVoice.label']
+
+  react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'idle')
+  assert.deepEqual(label(), [text])
+
+  const onDown = [...(listeners.get('keydown') ?? [])][0]
+  onDown(press)
+  await settle()
+  react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'recording', 'the glyph records the recording phase')
+  assert.deepEqual(label(), [text], 'the visible label does not change')
+
+  onDown(press)
+  react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'working', 'the glyph shows recognition while it runs')
+  assert.deepEqual(label(), [text], 'the label stays put while recognition runs')
+
+  await settle(8)
+  react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'done', 'the glyph confirms the landing text')
+  assert.deepEqual(label(), [text], 'the label still does not change')
 })
 
 test('the console is three areas: features, devices and settings', () => {
