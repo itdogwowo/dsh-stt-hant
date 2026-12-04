@@ -56,6 +56,71 @@ function createReact(records, options = {}) {
   return React
 }
 
+/**
+ * A React stand-in that can render one component again, so a test can let an
+ * async update land and then read the refreshed output. Hook values persist per
+ * component and hook position, as they do in React; effects run once.
+ * @returns {{ createElement: Function, render: Function }} the stand-in; `render(component, props)`
+ *   clears the element log and renders the component with it.
+ */
+function createLiveReact(records) {
+  const registry = new Map()
+  const stack = []
+  const React = {
+    Fragment: Symbol('Fragment'),
+    Component: class Component { constructor(props) { this.props = props } },
+    createElement(type, props, ...children) {
+      if (typeof type === 'function' && !(type.prototype instanceof React.Component)) {
+        let slot = registry.get(type)
+        if (!slot) {
+          slot = { values: [], ran: [], cursor: 0 }
+          registry.set(type, slot)
+        }
+        slot.cursor = 0
+        stack.push(slot)
+        try { return type(props) } finally { stack.pop() }
+      }
+      // Host elements come back as their record, so a test can walk children;
+      // a function component yields whatever it rendered (usually nothing).
+      if (typeof type === 'string' && records) {
+        const record = { type, props: props ?? {}, children }
+        records.push(record)
+        return record
+      }
+      return null
+    },
+    useState(initial) {
+      const slot = stack.at(-1)
+      const at = slot.cursor++
+      if (!(at in slot.values)) slot.values[at] = typeof initial === 'function' ? initial() : initial
+      return [slot.values[at], (next) => {
+        slot.values[at] = typeof next === 'function' ? next(slot.values[at]) : next
+      }]
+    },
+    useRef(initial) {
+      const slot = stack.at(-1)
+      const at = slot.cursor++
+      if (!(at in slot.values)) slot.values[at] = { current: initial }
+      return slot.values[at]
+    },
+    useEffect(fn) {
+      const slot = stack.at(-1)
+      const at = slot.cursor++
+      if (!slot.ran[at]) {
+        slot.ran[at] = true
+        fn()
+      }
+    },
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+  }
+  React.render = (component, props) => {
+    records.length = 0
+    return React.createElement(component, props)
+  }
+  return React
+}
+
 /** Fake Client context that records every registration instead of mounting it. */
 function createContext(speech) {
   const state = { locale: 'zh', dictionaries: {}, slots: [], injected: [], speech }
@@ -171,32 +236,17 @@ test('the console and composer render with the shared recording-key runtime', ()
   assert.doesNotThrow(() => panel.component({ t: (key) => key }))
   const zh = state.dictionaries['stt-hant'].zh
 
-  // The console carries the recording-key card, and the card names the input
-  // device the keys will record from — a microphone alone is a full setup.
-  assert.ok(
-    panelElements.some((element) => element.children.includes(zh['recordingKeys.title'])),
-    'the console renders the recording-key card',
-  )
-  assert.ok(
-    panelElements.some((element) => String(element.children.join('')).includes(zh['mic.default'])),
-    'the recording-key card shows the current input device',
-  )
-  assert.ok(
-    panelElements.some((element) => element.children.includes(zh['recordingKeys.output'])),
-    'the recording-key card offers the output target',
-  )
-  assert.ok(
-    panelElements.some((element) => element.children.includes(zh['recordingKeys.outputDraft'])),
-    'the output target lists the draft',
-  )
-  assert.ok(
-    panelElements.some((element) => element.children.includes(zh['recordingKeys.outputFocused'])),
-    'the output target lists the focused window',
-  )
-  assert.ok(
-    panelElements.some((element) => element.children.includes(zh['recordingKeys.injectTest'])),
-    'the recorder card offers the injection test',
-  )
+  // The Features area holds one test recorder. It is the microphone's own
+  // trial run: the result stays on screen, and the injection test sits with it.
+  assert.ok(hasText(panelElements, zh, 'use.title'), 'the console renders the test recorder')
+  assert.ok(hasText(panelElements, zh, 'use.injectTest'), 'the recorder offers the injection test')
+  // "Where the text goes" is one control with all three destinations.
+  const output = panelElements.find((element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode')
+  assert.ok(output, 'the console renders the output choice')
+  const destinations = panelElements.filter((element) => element.type === 'option'
+    && ['draft', 'focused', 'clipboard'].includes(element.props.value))
+  assert.deepEqual(destinations.map((element) => element.children[0]),
+    [zhLabel(zh, 'output.draft'), zhLabel(zh, 'output.focused'), zhLabel(zh, 'output.clipboard')])
 
   // Re-run the composer with its own recorder: the control must report the
   // device and the key in its tooltip instead of a remote binding state.
@@ -215,82 +265,168 @@ test('the console and composer render with the shared recording-key runtime', ()
 
   const button = composerElements.find((element) => element.type === 'button' && element.props.className === 'stt-btn')
   assert.ok(button, 'the composer renders its control button')
-  assert.match(button.props.title, new RegExp(zh['mic.default'].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the tooltip names the input device')
+  assert.match(button.props.title, new RegExp(zhLabel(zh, 'mic.default').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the tooltip names the input device')
   assert.ok(String(button.props.title).includes('{') === false, 'no placeholder is left unreplaced')
 })
 
-test('the console is split into Use, Settings and Advanced areas', () => {
-  const record = loadRecord()
-  const elements = []
-  const plugin = record.factory((name) => {
-    if (name === 'react') return createReact(elements)
-    throw new Error(`unexpected require: ${name}`)
-  })
-  const { ctx, state } = createContext({ marker: true })
-  plugin.apply(ctx)
-  const panel = state.slots.find((row) => row.entry?.name === 'main')
-  assert.ok(panel)
-  panel.component({ t: (key) => key })
-  const zh = state.dictionaries['stt-hant'].zh
+test('the console is three areas: features, devices and settings', () => {
+  const { elements, storage, zh } = mountConsole()
 
-  // Three tabs, one area open at a time. The inactive areas stay mounted so
-  // switching tabs loses neither state nor the fetch already in flight.
+  // Three tabs, one area open at a time, in this order. The inactive areas
+  // stay mounted (only `hidden`), so switching tabs loses neither state nor a
+  // fetch already in flight.
   const tabs = elements.filter((element) => element.props?.role === 'tab')
-  assert.deepEqual(
-    tabs.map((element) => element.children[0]),
-    [zh['tab.use'], zh['tab.settings'], zh['tab.advanced']],
-  )
-  assert.equal(tabs[0].props['aria-selected'], 'true', 'Use is the default area')
-  assert.equal(tabs[1].props['aria-selected'], 'false')
+  assert.deepEqual(tabs.map((element) => element.children[0]), [zh['tab.use'], zh['tab.devices'], zh['tab.settings']])
+  assert.deepEqual(tabs.map((element) => element.props['aria-selected']), ['true', 'false', 'false'])
+  // Roving tabindex: the selected tab is the single tab stop.
+  assert.deepEqual(tabs.map((element) => element.props.tabIndex), [0, -1, -1])
 
   const panels = elements.filter((element) => element.props?.role === 'tabpanel')
   assert.equal(panels.length, 3)
-  assert.equal(panels[0].props.hidden, false, 'the Use panel is visible')
-  assert.equal(panels[1].props.hidden, true, 'the Settings panel is hidden')
-  assert.equal(panels[2].props.hidden, true, 'the Advanced panel is hidden')
+  assert.deepEqual(panels.map((element) => element.props.hidden), [false, true, true])
+  assert.deepEqual(tabs.map((element) => element.props['aria-controls']), panels.map((element) => element.props.id),
+    'each tab names its panel')
 
-  // The Settings area is grouped into four cards, each with its own heading.
-  for (const title of ['recordingKeys.title', 'output.title', 'section.providers', 'section.convert']) {
-    assert.ok(
-      elements.some((element) => element.children.includes(zh[title])),
-      `the Settings area renders ${zh[title]}`,
-    )
-  }
-  // Advanced keeps the optional remote and the diagnostics out of the way.
-  for (const title of ['binding.title', 'remoteMic.title', 'panel.diagnostics', 'advanced.about']) {
-    assert.ok(
-      elements.some((element) => element.children.includes(zh[title])),
-      `the Advanced area renders ${zh[title]}`,
-    )
-  }
-  // The summary strip answers "what is set up right now" in four nodes.
+  // Each area holds exactly its own cards and nothing from the others.
+  const cardsOf = (panel) => panel.children
+    .filter((child) => child?.props?.id && /^stt-hant-(recorder|output|device|recognizer|convert)/.test(child.props.id))
+    .map((child) => child.props.id)
+  assert.deepEqual(cardsOf(panels[0]), ['stt-hant-recorder', 'stt-hant-output'], 'Features: the recorder and the output')
+  assert.deepEqual(cardsOf(panels[1]), ['stt-hant-device-system', 'stt-hant-device-remote'],
+    'Devices: the system and the remote microphone')
+  assert.deepEqual(cardsOf(panels[2]), ['stt-hant-recognizer', 'stt-hant-convert'],
+    'Settings: the recognizer and Traditional output')
+  assert.ok(panels[2].children.some((child) => child?.props?.['aria-labelledby'] === 'stt-hant-about-title'),
+    'Settings ends with the versions')
+
+  // The summary strip answers "what is set up right now" in four nodes, and
+  // each one jumps to the area where that thing is *changed*.
   const summary = elements.filter((element) => element.props?.className === 'stt-summary-node')
   assert.equal(summary.length, 4, 'microphone, recording key, output and region')
+  const hops = summary.map((node) => {
+    node.props.onClick()
+    return storage['dsh-stt-hant.tab']
+  })
+  assert.deepEqual(hops, ['devices', 'devices', 'use', 'settings'])
 })
 
-test('the conversion region is chosen by plain-language names', () => {
-  const record = loadRecord()
-  const elements = []
-  const plugin = record.factory((name) => {
-    if (name === 'react') return createReact(elements)
-    throw new Error(`unexpected require: ${name}`)
-  })
-  const { ctx, state } = createContext({ marker: true })
-  plugin.apply(ctx)
-  const panel = state.slots.find((row) => row.entry?.name === 'main')
-  panel.component({ t: (key) => key })
-  const zh = state.dictionaries['stt-hant'].zh
+test('a remembered area is restored, and the retired "advanced" tab lands on devices', () => {
+  const panelOf = (tab) => mountConsole({ storage: { 'dsh-stt-hant.tab': tab } })
+    .elements.filter((element) => element.props?.role === 'tabpanel')
+    .map((element) => element.props.hidden)
+  // Most of the old Advanced tab (the remote microphone and its keys) now
+  // lives under Devices, so that is where its readers are sent.
+  assert.deepEqual(panelOf('advanced'), [true, false, true])
+  assert.deepEqual(panelOf('settings'), [true, true, false])
+  assert.deepEqual(panelOf('nonsense'), [false, true, true], 'an unknown value falls back to Features')
+})
 
-  const options = elements.filter((element) => element.props?.role === 'radio')
+test('the conversion region is chosen by plain-language names', async () => {
+  const { elements, requests, zh, render } = mountConsole({
+    respond: (url) => (url.includes('/stt-hant/convert-settings')
+      ? { settings: { enabled: true, variant: 's2hk', glossary: {} } }
+      : {}),
+  })
+  // The region is read-only until the settings have loaded.
+  assert.ok(elements.filter((element) => element.props?.role === 'radio' && element.props['data-group'] === 'region')
+    .every((radio) => radio.props.disabled === true), 'nothing can be picked before the settings arrive')
+  await settle()
+  render()
+  const options = elements.filter((element) => element.props?.role === 'radio' && element.props['data-group'] === 'region')
   assert.equal(options.length, 4, 'one option per conversion variant')
+  assert.deepEqual(options.map((element) => element.children[0].children[0]), [
+    zh['region.hk'],
+    zh['region.tw'],
+    zh['region.twGlyph'],
+    zh['region.glyph'],
+  ])
+  // The plain name is shown; the s2xx code is only the tooltip.
   assert.deepEqual(options.map((element) => element.props.title), [
     zh['convert.variant.s2hk'],
     zh['convert.variant.s2twp'],
     zh['convert.variant.s2tw'],
     zh['convert.variant.s2t'],
   ])
-  assert.equal(options[0].props['aria-checked'], 'true', 'Hong Kong is the default')
-  assert.equal(options[1].props['aria-checked'], 'false')
+  assert.deepEqual(options.map((element) => element.props['aria-checked']), ['true', 'false', 'false', 'false'])
+
+  // Every segmented control is a radiogroup of radios with exactly one checked.
+  const groups = new Map()
+  for (const radio of elements.filter((element) => element.props?.role === 'radio' && element.props['data-group'])) {
+    if (!groups.has(radio.props['data-group'])) groups.set(radio.props['data-group'], [])
+    groups.get(radio.props['data-group']).push(radio)
+  }
+  assert.deepEqual([...groups.keys()].sort(), ['mode', 'region', 'scope'], 'recording mode, listening scope and region')
+  for (const [group, radios] of groups) {
+    assert.equal(radios.filter((radio) => radio.props['aria-checked'] === 'true').length, 1, `${group}: one checked option`)
+    assert.ok(radios.every((radio) => radio.type === 'button' && radio.props.tabIndex !== undefined), `${group}: roving tabindex`)
+  }
+  const groupElements = elements.filter((element) => element.props?.role === 'radiogroup')
+  // Arrow keys move the choice and the focus, as for native radio buttons.
+  assert.ok(groupElements.every((element) => typeof element.props.onKeyDown === 'function'))
+  assert.ok(
+    groupElements.every((element) => elements.some((label) => label.props?.id === element.props['aria-labelledby'])),
+    'each radiogroup is named by its visible label',
+  )
+  // The keyboard path: ArrowRight on the checked "Hong Kong" moves to "Taiwan",
+  // which is one settings write; ArrowLeft from Hong Kong wraps to the last one.
+  const region = groupElements.find((element) => element.props['aria-labelledby'] === 'stt-hant-region-label')
+  const picks = () => requests
+    .filter((row) => row.url.includes('/stt-hant/convert-settings') && row.method === 'POST')
+    .map((row) => row.body.variant)
+  region.props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, currentTarget: null })
+  region.props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, currentTarget: null })
+  assert.deepEqual(picks(), ['s2twp', 's2t'])
+  // Other keys are left to the page.
+  region.props.onKeyDown({ key: 'Enter', preventDefault() { throw new Error('must not be swallowed') }, currentTarget: null })
+  assert.deepEqual(picks(), ['s2twp', 's2t'])
+})
+
+test('every dictionary key is used, and every dynamic family is complete in both locales', () => {
+  const record = loadRecord()
+  const plugin = record.factory((name) => {
+    if (name === 'react') return createReact()
+    throw new Error(`unexpected require: ${name}`)
+  })
+  const { ctx, state } = createContext(undefined)
+  plugin.apply(ctx)
+  const dicts = state.dictionaries['stt-hant']
+  const zh = dicts.zh
+  const en = dicts.en
+
+  // Keys built from template literals are invisible to the static test, so
+  // their vocabularies are spelled out here. Every one must exist in zh and en.
+  const variants = ['s2hk', 's2twp', 's2tw', 's2t']
+  const families = [
+    ['tab.', ['use', 'devices', 'settings']],
+    ['summary.', ['mic', 'keys', 'output', 'region']],
+    ['output.', ['draft', 'focused', 'clipboard']],
+    ['output.hint.', ['draft', 'focused', 'clipboard']],
+    ['keys.scope.', ['page', 'global']],
+    ['traditional.builtin.', ['hant', 'local']],
+    ['region.note.', variants],
+    ['convert.variant.', variants],
+    ['keys.action.', ['panel', 'last']],
+    ['remoteMic.transport.', ['connecting', 'sse', 'poll']],
+    ['phase.', ['ready', 'standby', 'waking', 'unprepared', 'downloading', 'checking', 'loading', 'cancelling', 'cancelled', 'failed', 'unknown']],
+    ['step.', ['check', 'model', 'vad', 'verify', 'load']],
+    ['language.', ['auto', 'zh', 'yue', 'en', 'ja', 'ko']],
+    ['error.', ['permission', 'unavailable', 'empty', 'cancelled', 'interrupted', 'deviceMissing']],
+  ]
+  for (const [prefix, words] of families) {
+    for (const word of words) {
+      assert.ok(typeof zh[prefix + word] === 'string', `missing zh.${prefix}${word}`)
+      assert.ok(typeof en[prefix + word] === 'string', `missing en.${prefix}${word}`)
+    }
+  }
+
+  // One concept, one string: nothing may linger in the dictionary after its
+  // control is gone. A key is in use when it is quoted in the bundle, or when
+  // a `say(\`prefix.${…}\`)` family can produce it.
+  const prefixes = new Set()
+  for (const match of source.matchAll(/say\(`([^`$]*)\$\{/g)) prefixes.add(match[1])
+  const unused = Object.keys(zh).filter((key) => !source.includes(`'${key}'`)
+    && ![...prefixes].some((prefix) => key.startsWith(prefix)))
+  assert.deepEqual(unused, [], 'every dictionary key is referenced by the bundle')
 })
 
 test('every static dictionary lookup in the bundle has a zh entry', () => {
@@ -347,9 +483,12 @@ test('disposers returned by the registration effects are callable', () => {
 /**
  * Run the bundle in a vm with a fake window/document, as a real page would:
  * localStorage, window listeners and a fake speech namespace.
+ * @param {object} [options]
+ * @param {boolean} [options.reactEffects] - run each effect body once.
+ * @param {object} [options.react] - a React stand-in to use instead of the default one.
  * @returns the plugin factory plus the listeners the page installed.
  */
-function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource, userAgent = '' } = {}) {
+function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource, userAgent = '', react } = {}) {
   let record
   const listeners = new Map()
   const window = {
@@ -387,11 +526,74 @@ function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchIm
   vm.createContext(sandbox)
   vm.runInContext(source, sandbox, { filename: 'client.js' })
   assert.ok(record, 'the bundle calls window.__ModuleLoader__.load')
+  const reactInstance = react ?? createReact(reactRecords, { effects: reactEffects === true })
   const plugin = record.factory((name) => {
-    if (name === 'react') return createReact(reactRecords, { effects: reactEffects === true })
+    if (name === 'react') return reactInstance
     throw new Error(`unexpected require: ${name}`)
   })
-  return { record, plugin, listeners, storage }
+  return { record, plugin, listeners, storage, react }
+}
+
+/** Let pending promises (a catalog fetch, a settings POST) settle. */
+async function settle(turns = 4) {
+  for (let turn = 0; turn < turns; turn++) await new Promise((resolve) => setImmediate(resolve))
+}
+
+/**
+ * Plain copies of what the bundle passed to a stubbed call. Objects built inside
+ * the vm sandbox carry that realm's prototypes, which a strict deep-equal on
+ * test-side literals would reject.
+ */
+function plain(values) {
+  return JSON.parse(JSON.stringify(values))
+}
+
+/** The zh text of a dictionary key; fails loudly when the key no longer exists. */
+function zhLabel(zh, key) {
+  assert.equal(typeof zh[key], 'string', `zh has a "${key}" entry`)
+  return zh[key]
+}
+
+/** True when some rendered element shows exactly the text of this key. */
+function hasText(elements, zh, key) {
+  const text = zhLabel(zh, key)
+  return elements.some((element) => element.children.includes(text))
+}
+
+/**
+ * Mount the console the way the panel tests do: the bundle in its sandbox, a
+ * stubbed speech namespace and the same three injected services. The panel can
+ * be rendered again after an async update with `render()`. Every request the
+ * panel makes is recorded, and `respond(url, body)` decides the JSON reply.
+ */
+function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgent } = {}) {
+  const elements = []
+  const requests = []
+  const fetchImpl = async (path, init = {}) => {
+    let body = null
+    if (init.body !== undefined) {
+      try { body = JSON.parse(String(init.body)) } catch { body = String(init.body) }
+    }
+    const url = String(path)
+    requests.push({ url, method: init.method ?? 'GET', body })
+    return { ok: true, status: 200, json: async () => respond?.(url, body) ?? {} }
+  }
+  const sandbox = loadSandbox({
+    storage, speech, reactRecords: elements, reactEffects: true, fetchImpl, userAgent, react: createLiveReact(elements),
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  sandbox.plugin.apply(ctx)
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  const render = () => sandbox.react.render(panel.component, { t: (key) => key })
+  render()
+  return {
+    elements, requests, storage: sandbox.storage, zh: state.dictionaries['stt-hant'].zh, speech, render,
+  }
 }
 
 /** A speech namespace whose catalog answers once, with a ready provider. */
@@ -536,8 +738,14 @@ test('the remote microphone carries its own recording key, separate from the mic
   const panel = state.slots.find((row) => row.entry?.name === 'main')
   panel.component({ t: (key) => key })
   // The remote microphone's card renders its own key row, below the shared one.
-  const labelIndex = elements.findIndex((element) => element.children.includes(zh['remoteMic.key']))
+  // The remote microphone card has its own key row, separate from the system
+  // microphone's row above it; both rows carry the same label.
+  const labelIndex = elements.findIndex((element) => element.props?.id === 'stt-hant-key-remote')
   assert.ok(labelIndex >= 0, 'the remote microphone card has a recording-key row')
+  assert.ok(
+    elements.some((element, at) => at < labelIndex && element.props?.id === 'stt-hant-key-system'),
+    'the system microphone card has its own row first',
+  )
   const bindButton = elements.slice(labelIndex).find(
     (element) => element.type === 'button' && element.children.includes(zh['remote.bind']),
   )
@@ -788,9 +996,9 @@ test('with global keys on, an untouched output setting points at the focused win
   const panel = state.slots.find((row) => row.entry?.name === 'main')
   panel.component({ t: (name) => name })
   const outputSelect = elements.find(
-    (element) => element.type === 'select' && ['draft', 'focused'].includes(element.props?.value),
+    (element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode',
   )
-  assert.ok(outputSelect, 'the output select is rendered')
+  assert.ok(outputSelect, 'the output choice is rendered')
   assert.equal(outputSelect.props.value, 'focused', 'text follows the user to the focused window')
 })
 
@@ -820,9 +1028,207 @@ test('an explicit output choice is not overridden by the global-key default', as
   const panel = state.slots.find((row) => row.entry?.name === 'main')
   panel.component({ t: (name) => name })
   const outputSelect = elements.find(
-    (element) => element.type === 'select' && ['draft', 'focused'].includes(element.props?.value),
+    (element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode',
   )
   assert.equal(outputSelect.props.value, 'draft', 'the user’s choice wins')
+})
+
+test('the output is one three-way choice: draft, focused window or clipboard', () => {
+  const { elements, storage, zh } = mountConsole({ storage: { 'dsh-stt-hant.output.mode': 'clipboard' } })
+  const output = elements.filter((element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode')
+  assert.equal(output.length, 1, 'one output choice')
+  const [select] = output
+  assert.equal(select.props.value, 'clipboard', 'the stored choice wins')
+  assert.deepEqual(select.children.map((option) => option.props.value), ['draft', 'focused', 'clipboard'])
+  assert.deepEqual(select.children.map((option) => option.children[0]), [
+    zh['output.draft'], zh['output.focused'], zh['output.clipboard'],
+  ])
+  // The row has a real label, and one short explanation that follows the choice.
+  const label = elements.find((element) => element.type === 'label' && element.props.htmlFor === 'stt-hant-output-mode')
+  assert.equal(label.children[0], zh['output.mode'])
+  assert.ok(hasText(elements, zh, 'output.hint.clipboard'))
+  assert.ok(!hasText(elements, zh, 'output.hint.draft'), 'only the chosen destination is explained')
+
+  // The only checkbox left in the console is the Traditional switch: "copy
+  // instead of inserting", "push to talk" and "global keys" are no longer
+  // separate toggles.
+  assert.deepEqual(
+    elements.filter((element) => element.type === 'input' && element.props.type === 'checkbox')
+      .map((element) => element.props['aria-labelledby']),
+    ['stt-hant-convert-title'],
+  )
+
+  select.props.onChange({ target: { value: 'focused' } })
+  assert.equal(storage['dsh-stt-hant.output.mode'], 'focused', 'the choice is remembered')
+})
+
+test('the old "copy instead of inserting" flag becomes the clipboard destination', () => {
+  const outputOf = (mounted) => mounted.elements.find((element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode')
+  // The flag the last release stored, and the one the v0.1 build stored.
+  assert.equal(outputOf(mountConsole({ storage: { 'dsh-stt-hant.record.copy': '1' } })).props.value, 'clipboard')
+  assert.equal(outputOf(mountConsole({ storage: { 'dsh-stt-hant.hotkey-copy': '1' } })).props.value, 'clipboard')
+  // The focused window always won over the copy flag, and still does.
+  const focused = mountConsole({ storage: { 'dsh-stt-hant.record.copy': '1', 'dsh-stt-hant.output.mode': 'focused' } })
+  assert.equal(outputOf(focused).props.value, 'focused')
+  // Copy used to beat the draft, so that pair reads as "copy" once more; the
+  // moment the user picks the draft again the old flag is retired for good.
+  const both = mountConsole({ storage: { 'dsh-stt-hant.record.copy': '1', 'dsh-stt-hant.output.mode': 'draft' } })
+  assert.equal(outputOf(both).props.value, 'clipboard')
+  outputOf(both).props.onChange({ target: { value: 'draft' } })
+  assert.equal(both.storage['dsh-stt-hant.output.mode'], 'draft')
+  assert.equal(both.storage['dsh-stt-hant.record.copy'], undefined, 'the legacy flag is cleared')
+  // A legacy copy flag is not an output *choice*, so the global-key default
+  // does not touch it.
+  const copied = mountConsole({
+    storage: { 'dsh-stt-hant.record.copy': '1', 'dsh-stt-hant.remote.start': JSON.stringify([{ key: 'F9', code: 'F9', label: 'F9 · F9' }]) },
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    respond: (url) => (url.includes('/stt-hant/keys/') ? { running: true, recent: [], seq: 0 } : {}),
+  })
+  assert.equal(outputOf(copied).props.value, 'clipboard')
+})
+
+/** A speech namespace whose catalog also lists the Traditional provider. */
+function createSpeechWithHant(selection = 'sensevoice-hant') {
+  const speech = createSpeech()
+  const catalog = speech.catalog
+  speech.catalog = async () => {
+    const payload = await catalog()
+    payload.value.providers.push({
+      id: 'sensevoice-hant', name: 'SenseVoice（繁體）', location: 'host-local',
+      languages: ['auto', 'zh'], preparation: { phase: 'ready' },
+    })
+    payload.value.selection.providerId = selection
+    return payload
+  }
+  return speech
+}
+
+test('one switch drives Traditional output and the built-in microphone together', async () => {
+  const configureCalls = []
+  // The stub remembers a configure call, like the real speech service does.
+  const speech = createSpeech()
+  const catalog = speech.catalog
+  let selection = 'sensevoice-local'
+  speech.catalog = async () => {
+    const payload = await catalog()
+    payload.value.selection.providerId = selection
+    return payload
+  }
+  speech.configure = async (patch) => {
+    configureCalls.push(patch)
+    if (patch.providerId) selection = patch.providerId
+    return { ok: true }
+  }
+  const { elements, requests, zh, render } = mountConsole({
+    speech,
+    respond: (url, body) => (url.includes('/stt-hant/convert-settings')
+      ? { settings: { enabled: body?.enabled ?? false, variant: 's2hk', glossary: {} } }
+      : {}),
+  })
+  await settle()
+  render()
+  const toggle = elements.find((element) => element.type === 'input' && element.props.type === 'checkbox')
+  assert.equal(toggle.props['aria-labelledby'], 'stt-hant-convert-title', 'the card heading is the switch’s label')
+  assert.equal(toggle.props.checked, false)
+  assert.ok(
+    elements.some((element) => element.children.includes(
+      zhLabel(zh, 'traditional.builtin').replace('{state}', zh['traditional.builtin.local']),
+    )),
+    'the plain recognizer is reported next to the switch while it is off',
+  )
+
+  toggle.props.onChange({ target: { checked: true } })
+  await settle()
+  assert.ok(
+    requests.some((row) => row.url.includes('/stt-hant/convert-settings') && row.method === 'POST' && row.body.enabled === true),
+    'the switch turns the conversion on',
+  )
+  assert.deepEqual(plain(configureCalls), [{ providerId: 'sensevoice-hant' }],
+    'and moves the built-in microphone to the Traditional recognizer')
+
+  // Switching it on again changes nothing: both sides are already there.
+  render()
+  elements.find((element) => element.type === 'input' && element.props.type === 'checkbox')
+    .props.onChange({ target: { checked: true } })
+  await settle()
+  assert.deepEqual(plain(configureCalls), [{ providerId: 'sensevoice-hant' }], 'a second "on" repoints nothing')
+})
+test('turning Traditional output off moves the built-in microphone back to the plain recognizer', async () => {
+  const configureCalls = []
+  const speech = createSpeechWithHant('sensevoice-hant')
+  speech.configure = async (patch) => { configureCalls.push(patch); return { ok: true } }
+  const { elements, requests, zh } = mountConsole({
+    speech,
+    respond: (url, body) => (url.includes('/stt-hant/convert-settings')
+      ? { settings: { enabled: body?.enabled ?? true, variant: 's2hk', glossary: {} } }
+      : {}),
+  })
+  await settle()
+  elements.find((element) => element.type === 'input' && element.props.type === 'checkbox')
+    .props.onChange({ target: { checked: false } })
+  await settle()
+  assert.ok(
+    requests.some((row) => row.url.includes('/stt-hant/convert-settings') && row.method === 'POST' && row.body.enabled === false),
+    'the switch turns the conversion off',
+  )
+  assert.deepEqual(plain(configureCalls), [{ providerId: 'sensevoice-local' }])
+})
+
+test('the Traditional switch leaves a deliberately chosen provider alone', async () => {
+  const configureCalls = []
+  const speech = createSpeechWithHant('some-cloud-provider')
+  const catalog = speech.catalog
+  speech.catalog = async () => {
+    const payload = await catalog()
+    payload.value.providers.push({
+      id: 'some-cloud-provider', name: 'Cloud X', location: 'cloud', languages: ['auto', 'zh'], preparation: { phase: 'ready' },
+    })
+    return payload
+  }
+  speech.configure = async (patch) => { configureCalls.push(patch); return { ok: true } }
+  const { elements, requests, zh, render } = mountConsole({
+    speech,
+    respond: (url, body) => (url.includes('/stt-hant/convert-settings')
+      ? { settings: { enabled: body?.enabled ?? false, variant: 's2hk', glossary: {} } }
+      : {}),
+  })
+  await settle()
+  render()
+  // The status line says which recognizer the built-in microphone is really on,
+  // rather than claiming "plain".
+  assert.ok(
+    elements.some((element) => element.children.includes(zhLabel(zh, 'traditional.builtin').replace('{state}', 'Cloud X'))),
+    'the chosen provider is named',
+  )
+  elements.find((element) => element.type === 'input' && element.props.type === 'checkbox')
+    .props.onChange({ target: { checked: true } })
+  await settle()
+  assert.ok(
+    requests.some((row) => row.url.includes('/stt-hant/convert-settings') && row.body?.enabled === true),
+    'the conversion itself still turns on',
+  )
+  assert.deepEqual(plain(configureCalls), [], 'a provider the user picked is not replaced')
+})
+
+test('the Traditional provider is not offered as a second model', async () => {
+  // The catalog has to be in before the rows exist, so let the first fetch land
+  // and render again.
+  const { elements, zh, render } = mountConsole({ speech: createSpeechWithHant() })
+  await settle()
+  render()
+  const radios = elements.filter((element) => element.type === 'input' && element.props.type === 'radio')
+  assert.equal(radios.length, 1, 'one model row: recognition is one local model')
+  assert.ok(elements.some((element) => element.children.includes('sensevoice-local')), 'and it is the local model')
+  assert.ok(
+    !elements.some((element) => element.type === 'input' && String(element.props['aria-label']).includes('SenseVoice（繁體）')),
+    'no second row for the same model',
+  )
+  assert.ok(!('hant.callout' in zh) && !('hant.switch' in zh), 'the "switch to Traditional" callout is gone; the switch replaced it')
+  // Its state is still visible, once, beside the switch.
+  assert.ok(
+    elements.some((element) => element.children.includes(zhLabel(zh, 'traditional.builtin').replace('{state}', zh['traditional.builtin.hant']))),
+    'the built-in microphone is reported as Traditional',
+  )
 })
 
 test('an explicit “off” keeps global keys off even when a key is bound', async () => {
@@ -855,6 +1261,116 @@ test('an explicit “off” keeps global keys off even when a key is bound', asy
   )
 })
 
+/** True when `text` appears anywhere inside a rendered element tree. */
+function treeHasText(node, text) {
+  return treeFind(node, (element) => element.children.includes(text)) !== undefined
+}
+
+/** The first rendered element inside `node` (inclusive) that satisfies `predicate`. */
+function treeFind(node, predicate) {
+  if (node === null || node === undefined || typeof node !== 'object') return undefined
+  if (predicate(node)) return node
+  for (const child of node.children) {
+    const found = treeFind(child, predicate)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+test('each thing has exactly one home across the three areas', async () => {
+  const { elements, zh, render } = mountConsole({
+    speech: createSpeechWithHant(),
+    respond: (url) => (url.includes('/stt-hant/convert-settings')
+      ? { settings: { enabled: true, variant: 's2hk', glossary: {} } }
+      : {}),
+  })
+  // Let the catalog and the settings arrive, so every optional row is rendered.
+  await settle()
+  render()
+  const count = (predicate) => elements.filter(predicate).length
+  assert.equal(count((element) => element.type === 'select' && element.props.id === 'stt-hant-microphone'), 1, 'one microphone picker')
+  assert.equal(count((element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode'), 1, 'one output choice')
+  assert.equal(count((element) => element.type === 'select' && element.props.id === 'stt-hant-language'), 1, 'one language picker')
+  // The only checkbox in the console is the Traditional switch.
+  assert.equal(count((element) => element.type === 'input' && element.props.type === 'checkbox'), 1, 'one Traditional switch')
+  assert.equal(count((element) => element.children.includes(zhLabel(zh, 'device.system'))), 1, 'one system microphone card')
+  assert.equal(count((element) => element.children.includes(zhLabel(zh, 'remoteMic.title'))), 1, 'one remote microphone card')
+  assert.equal(count((element) => element.children.includes(zhLabel(zh, 'recognizer.title'))), 1, 'one recognizer card')
+
+  // "Push to talk" and "system-wide" are properties of the recording key: each
+  // is one segmented control inside the system microphone card, never a toggle.
+  const group = (id) => elements.filter((element) => element.props?.role === 'radiogroup' && element.props['aria-labelledby'] === id)
+  assert.equal(group('stt-hant-mode-label').length, 1, 'one recording-mode control')
+  assert.equal(group('stt-hant-scope-label').length, 1, 'one listening-scope control')
+  assert.equal(group('stt-hant-region-label').length, 1, 'one region control')
+  assert.equal(count((element) => element.children.includes(zhLabel(zh, 'recordingKeys.hold'))), 1, '"push to talk" appears once')
+  const systemCard = elements.find((element) => element.props?.id === 'stt-hant-device-system')
+  const hasId = (id) => treeFind(systemCard, (element) => element.props?.id === id) !== undefined
+  assert.ok(hasId('stt-hant-mode-label'), 'the recording mode lives in the system microphone card')
+  assert.ok(hasId('stt-hant-scope-label'), 'and so does the listening scope')
+
+  // Diagnostics are folded away next to what they explain: the timing numbers
+  // and the test injection under the recording result, the key log with the keys.
+  const recorder = elements.find((element) => element.props?.id === 'stt-hant-recorder')
+  const foldsOf = (card) => card.children.filter((child) => child?.type === 'details')
+  assert.ok(foldsOf(recorder).some((fold) => treeHasText(fold, zhLabel(zh, 'use.injectTest'))), 'the test injection folds under the result')
+  assert.ok(foldsOf(systemCard).some((fold) => treeHasText(fold, zhLabel(zh, 'remote.keyLogEmpty'))), 'the key log folds inside the system microphone card')
+  assert.ok(!treeHasText(systemCard, zhLabel(zh, 'use.injectTest')), 'the test injection is not repeated with the keys')
+  const remoteCard = elements.find((element) => element.props?.id === 'stt-hant-device-remote')
+  assert.ok(treeHasText(remoteCard, zhLabel(zh, 'binding.scan')), 'remote binding is part of the remote microphone card')
+  assert.equal(count((element) => element.children.includes(zhLabel(zh, 'binding.scan'))), 1, 'with no separate binding card')
+
+  // The recognizer's readiness is reported with the recognizer, not again in the remote card.
+  assert.ok(!treeHasText(remoteCard, zhLabel(zh, 'remoteMic.model').split('{phase}')[0]), 'no "model:" status in the remote card')
+})
+
+test('the dedicated stop key keeps working but no longer has a row of its own', () => {
+  const toggle = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const stop = { key: 'F10', code: 'F10', ctrl: false, alt: false, shift: false, meta: false, label: 'F10 · F10' }
+  // With no stop key bound, nothing about it is shown.
+  const plain = mountConsole({ storage: { 'dsh-stt-hant.remote.start': JSON.stringify([toggle]) } })
+  assert.ok(!hasText(plain.elements, plain.zh, 'recordingKeys.stop'))
+  assert.ok(!hasText(plain.elements, plain.zh, 'recordingKeys.stopHint'))
+  assert.equal(countButtons(plain.elements, plain.zh['remote.bind']), 1, 'one bind button: the stop key cannot be bound anew')
+
+  // A stop key left by an earlier release is listed inside the folded section,
+  // where it can be removed.
+  const bound = mountConsole({
+    storage: { 'dsh-stt-hant.remote.start': JSON.stringify([toggle]), 'dsh-stt-hant.remote.stop': JSON.stringify([stop]) },
+  })
+  const systemCard = bound.elements.find((element) => element.props?.id === 'stt-hant-device-system')
+  const about = systemCard.children.find((child) => child?.type === 'details' && treeHasText(child, bound.zh['recordingKeys.more']))
+  assert.ok(about, 'the folded "about these keys" section exists')
+  assert.ok(treeHasText(about, bound.zh['recordingKeys.stop']), 'the stop key is listed inside it')
+  assert.ok(!systemCard.children.some((child) => child?.children.includes(bound.zh['recordingKeys.stop'])), 'and not as a row of its own')
+  const remove = treeFind(about, (element) => element.type === 'button'
+    && element.props['aria-label'] === bound.zh['recordingKeys.removeKey'].replace('{key}', stop.label))
+  assert.ok(remove, 'the listed key can be removed')
+  remove.props.onClick()
+  assert.equal(bound.storage['dsh-stt-hant.remote.stop'], undefined, 'and the removal is stored')
+})
+
+/** How many rendered buttons carry exactly this text. */
+function countButtons(elements, text) {
+  return elements.filter((element) => element.type === 'button' && element.children.includes(text)).length
+}
+
+test('no element passes a list of children as a single child', () => {
+  // React flattens a nested list silently; the shape is still wrong, and a
+  // missing key inside it would only show up as a console warning.
+  const { elements } = mountConsole()
+  const offenders = []
+  const visit = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return
+    for (const child of node.children) {
+      if (Array.isArray(child)) offenders.push(node.type)
+      else visit(child)
+    }
+  }
+  elements.filter((element) => element.type === 'section').forEach(visit)
+  assert.deepEqual(offenders, [])
+})
+
 test('every stt- class the components use is defined in the stylesheet', () => {
   // Tolerate CRLF: a Windows checkout (core.autocrlf=true) keeps the source's
   // line endings, and the template literal still ends with a newline.
@@ -870,4 +1386,10 @@ test('every stt- class the components use is defined in the stylesheet', () => {
   }
   assert.ok(used.size > 20, `found ${used.size} styled classes in use`)
   for (const name of used) assert.ok(defined.has(name), `class ${name} is used but not styled`)
+  // And the other way round: a rule whose markup is gone is dead weight.
+  assert.deepEqual(
+    [...defined].filter((name) => !used.has(name)).sort(),
+    [],
+    'every styled class still has markup',
+  )
 })
