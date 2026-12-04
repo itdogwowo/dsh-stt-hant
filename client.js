@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.18.0'
+    const PLUGIN_VERSION = '0.19.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     /**

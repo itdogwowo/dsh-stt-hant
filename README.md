@@ -4,7 +4,9 @@ Traditional Chinese for DSH voice input, plus a sidebar console to test it and b
 
 `SenseVoice（繁體）` is one more speech provider beside the built-in local
 SenseVoice: recognition is unchanged, only the finished transcript is converted
-from Simplified to Traditional. The sidebar entry opens a console that records a
+from Simplified to Traditional. It is not listed in the console — one
+**Traditional output** switch turns the conversion on and points DSH's built-in
+microphone at it. The sidebar entry opens a console that records a
 sample, shows the raw and converted text side by side, plays the recording back,
 and binds one set of recording keys that works from the keyboard or from a
 Bluetooth remote.
@@ -13,8 +15,8 @@ Bluetooth remote.
   `sensevoice-hant` is a thin provider that applies the (panel-editable)
   Simplified → Traditional step, and the console applies that same step after
   every recognition instead of choosing a different recognizer.
-- Conversion is its own setting: enable/disable, `s2hk`/`s2twp`/`s2tw`/`s2t`,
-  and a glossary, editable live in the console's “Traditional conversion” card
+- Conversion is its own setting: on/off, `s2hk`/`s2twp`/`s2tw`/`s2t`,
+  and a glossary, editable live in the console's “Traditional output” card
   (persisted in `~/.dsh/cache/dsh-stt-hant/convert.json`).
 - Recording keys work in two modes: in-window (the page listens to `keydown`, so
   DSH must have focus) and **global** (Windows only): the panel hands its
@@ -33,12 +35,16 @@ Bluetooth remote.
   press never records twice.
 - Client: `sidebar.panellist` entry + `main` panel, using the existing
   `ctx.remote.speech` calls. Plain-JS module factory, no build step. The console
-  is split into three areas — **Use** (microphone + test recording + results),
-  **Settings** (recording keys, output, recognizers, Traditional conversion) and
-  **Advanced** (remote binding, remote microphone, diagnostics) — with a summary
-  strip that jumps to whichever area owns microphone, key, output or region.
-  Text goes through the Client locale service (`stt-hant`, Traditional Chinese +
-  English); colours use `--dsw-alias-*` tokens only.
+  has three areas — **Features** (a test recording: which microphone it records
+  from, the record button, the transcript, and one three-way “where the text
+  goes” choice), **Devices** (the system microphone and the optional remote
+  microphone, each with its own recording key; the system card also holds that
+  key's mode — toggle or push-to-talk — and its listening scope) and
+  **Settings** (the recognizer and its language, one Traditional-output switch
+  with the region picker and the glossary, and the versions). A summary strip
+  above the tabs jumps to wherever the microphone, the key, the output or the
+  region is changed. Text goes through the Client locale service (`stt-hant`,
+  Traditional Chinese + English); colours use `--dsw-alias-*` tokens only.
 
 See [docs/DETAIL.md](docs/DETAIL.md) for usage, the variant table, the remote
 control's limits, and the known boundaries (it is a lexical conversion, not a
@@ -50,40 +56,50 @@ translation). Past incidents and the rules they produced live in
 The remote is optional. The plugin's core is the Traditional Chinese recognizer,
 and it works in three situations without any remote at all:
 
-1. **Recording keys: one row per action, two keys per row.** The **Settings** tab's
-   "Recording keys" card binds the "Start and stop" action (and an optional stop
-   key). A row takes **two keys** — one for the keyboard (an F-key) and one for
-   the remote (its voice button is a bare right Ctrl) — and either one triggers.
+1. **One recording key per microphone.** The **Devices** tab's “System
+   microphone” card binds the key that starts and stops a recording. The row
+   takes **two keys** — one for the keyboard (an F-key) and one for the remote
+   (its voice button is a bare right Ctrl) — and either one triggers.
    A Bluetooth remote is just another keyboard to the OS, so **no remote binding
-   is required**. The card shows the current input device; the keys record with
-   that microphone, transcribe, convert to Traditional Chinese and insert the
-   result into the draft (or type it into the focused window, or copy it). Push
-   to talk is available, and the bindings live in the page's localStorage.
-   **Each microphone keeps its own recording key**: the keys in this card belong
-   to the system microphone, and the "Remote microphone (ATVV)" card in the
-   **Advanced** tab has its own row for the remote's microphone. A key belongs to
-   exactly one of them.
-2. **Built-in voice input.** Pick `SenseVoice（繁體）` in DSH's voice input
-   settings (設定 → 語音輸入 → 識別服務), or use the console's "Recognizers"
-   card, which writes the same DSH setting. The composer's own microphone button
-   then returns Traditional Chinese. Recognition is still the shipped local
-   SenseVoice; the plugin only adds the conversion step.
-3. **The test recorder.** The **Use** tab records with the system microphone and
-   shows the raw and converted text side by side, so the whole chain can be tried
-   without touching a remote. It uses the same microphone picker as the recording
-   keys.
+   is required**. The same card holds the two properties of that key: its
+   *recording mode* (toggle, or push to talk) and its *listening scope* (only
+   while DSH is focused, or system-wide). The keys record with the selected
+   microphone, transcribe, convert to Traditional Chinese and deliver the text
+   to the chosen output (the draft, the focused window or the clipboard). A
+   “stop while recording” key bound by an earlier release keeps working and is
+   listed, folded, under *About these keys*. **Each microphone keeps its own
+   recording key**: the “Remote microphone (ATVV)” card in the same tab has its
+   own row for the remote's microphone. A key belongs to exactly one of them.
+2. **Built-in voice input.** Turn on **Traditional output** in the console's
+   **Settings** tab, or pick `SenseVoice（繁體）` in DSH's voice input
+   settings (設定 → 語音輸入 → 識別服務): both write the same DSH setting, and
+   the composer's own microphone button then returns Traditional Chinese.
+   Recognition is still the shipped local SenseVoice; the plugin only adds the
+   conversion step. The switch moves the built-in microphone only while it sits
+   on a local recognizer — a provider you picked on purpose (a cloud one, say)
+   is left as it is — and the line “DSH built-in microphone: …” under the
+   switch says which one is in use.
+3. **The test recorder.** The **Features** tab records with the system
+   microphone and shows the transcript (with the conversion on: the Traditional
+   result beside the Simplified source), so the whole chain can be tried without
+   touching a remote. The card names the microphone it records from and has a
+   **Change** button that opens the picker under **Devices**. Test injection and
+   the timing numbers are folded away under the result.
 
-The console is split into three tabs instead of one long column: **Use** (pick a
-microphone, record a sample, read the result), **Settings** (recording keys,
-output, recognizers, Traditional conversion with a plain-language region picker)
-and **Advanced** (remote binding, remote microphone, diagnostics). A summary strip
-stays visible across tabs — microphone → recording key → output, plus the region —
-and each item jumps to the area that owns it. Folded details keep the long
-explanations out of the way, and the tab choice is remembered.
+The console is three areas instead of one long column: **Features** (record a
+sample, read the result, choose where the text goes), **Devices** (the system
+microphone with its key, and the optional remote microphone) and **Settings**
+(the recognizer, Traditional output with a plain-language region picker and a
+glossary, and the versions). Every idea has exactly one control, in the one
+area that owns it. A summary strip stays above the tabs — microphone →
+recording key → output, plus the region — and each item jumps to the area where
+that thing is *changed*. Folded details keep the long explanations out of the
+way, and the tab choice is remembered (a remembered “advanced” tab from an
+earlier build opens **Devices**).
 
 The composer's small control reports the current input device and the recording
 key instead of a remote status: with only a microphone it is a complete setup.
-The remote microphone (ATVV) and the remote-binding card are optional extras on
+The remote microphone (ATVV), binding included, is an optional extra on
 top of this.
 
 ## Remote microphone
@@ -109,9 +125,11 @@ list. The plugin therefore ships a small native helper per platform:
   gone, and takes it down before spawning a new one. A helper owned by a still
   running host is left alone, so two DSH instances never fight over the remote.
 - The remote is bound **manually** for its own microphone: pair it in the OS
-  Bluetooth settings first, then scan and bind it under "Remote binding" in the
-  console (only the RC003 identity is listed; other models come later). This
-  binding is not needed for the system-microphone recording keys.
+  Bluetooth settings first, then scan and bind it in the console's “Remote
+  microphone (ATVV)” card under **Devices** (only the RC003 identity is listed;
+  other models come later). Scanning, binding, enabling and the remote's own
+  voice key all live in that one card. This binding is not needed for the
+  system-microphone recording keys.
 - The sidebar console gets a "Remote microphone (ATVV)" card: enable once, hold
   the remote voice key, speak, release — the new utterance is transcribed
   automatically with the selected recognizer. That card carries the remote
@@ -130,8 +148,8 @@ list. The plugin therefore ships a small native helper per platform:
   in the console.
 - The console is also a first-class, calm developer-tool page: hairline cards,
   a 4/8 spacing rhythm, one primary CTA per section, theme-token states and
-  keyboard-visible focus. Its three areas (Use / Settings / Advanced) keep the
-  everyday path in front and the long explanations folded away.
+  keyboard-visible focus. Its three areas (Features / Devices / Settings) keep
+  the everyday path in front and the long explanations folded away.
 - The remote microphone follows the same shape as the built-in voice input, but
   the host does the work: the helper's release event starts recognition on the
   host (read the WAV, transcribe once with the selected DSH provider, apply the
@@ -144,9 +162,10 @@ list. The plugin therefore ships a small native helper per platform:
 - The bundle patch pins the recognizer to `idleTimeoutMs: 0` (worker never
   unloads while idle) with `threads: 6`, and `keepModelWarm` still re-warms any
   `standby` fallback.
-- The **About** card in the Advanced tab shows the client and host bundle
-  versions, and the panel shows the recognizer phase plus a per-utterance latency
-  breakdown, so a stale bundle or a cold model is visible instead of guessed.
+- The **About** card at the bottom of the **Settings** tab shows the client and
+  host bundle versions; the recognizer card shows the model's phase, and the
+  per-utterance latency breakdown is folded under the recording result, so a
+  stale bundle or a cold model is visible instead of guessed.
 - Key interception and remapping are the next step: capturing the remote's HID
   device so its keys stop acting like a normal keyboard needs the macOS Input
   Monitoring permission. On Windows this card is hidden for now; the remote's
@@ -180,8 +199,9 @@ dsh plugin --profile desktop add link:~/Documents/Git/Sourcetree/dsh-stt-hant
 dsh plugin --profile desktop add link:C:\Users\<you>\Documents\code\git\dsh-stt-hant
 ```
 
-Then restart DSH (the host module is cached at boot) and pick
-`SenseVoice（繁體）` under 設定 → 語音輸入 → 識別服務.
+Then restart DSH (the host module is cached at boot) and turn on **Traditional
+output** in the console's **Settings** tab, or pick `SenseVoice（繁體）` under
+設定 → 語音輸入 → 識別服務.
 
 ## Test
 
@@ -203,7 +223,7 @@ node --check client.js
 | `index.js` | Host plugin: config normalization, provider registration |
 | `lib/hant.js` | Simplified → Traditional, code/URL/path protection, glossary |
 | `lib/provider.js` | The `sensevoice-hant` provider |
-| `client.js` | Sidebar console (Use / Settings / Advanced areas: recording, keys, output, recognizers, conversion, remote) and the composer control |
+| `client.js` | Sidebar console (Features / Devices / Settings areas: test recording, output, microphones and their keys, recognizer, Traditional output) and the composer control |
 | `native/atvv-capture.swift` | macOS ATVV capture helper (CoreBluetooth) |
 | `native/atvv-capture.cs` | Windows ATVV capture helper (WinRT GATT) |
 | `lib/native-bridge.js` | Host-side helper lifecycle: compile per platform, spawn, JSON lines, WAV spool |
