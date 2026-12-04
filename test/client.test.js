@@ -289,11 +289,11 @@ test('the console is three areas: features, devices and settings', () => {
 
   // Each area holds exactly its own cards and nothing from the others.
   const cardsOf = (panel) => panel.children
-    .filter((child) => child?.props?.id && /^stt-hant-(recorder|output|device|recognizer|convert)/.test(child.props.id))
+    .filter((child) => child?.props?.id && /^stt-hant-(recorder|output|input-priority|device|recognizer|convert)/.test(child.props.id))
     .map((child) => child.props.id)
   assert.deepEqual(cardsOf(panels[0]), ['stt-hant-recorder', 'stt-hant-output'], 'Features: the recorder and the output')
-  assert.deepEqual(cardsOf(panels[1]), ['stt-hant-device-system', 'stt-hant-device-remote'],
-    'Devices: the system and the remote microphone')
+  assert.deepEqual(cardsOf(panels[1]), ['stt-hant-input-priority', 'stt-hant-device-system', 'stt-hant-device-remote'],
+    'Devices: the input priority, then the system and the remote microphone')
   assert.deepEqual(cardsOf(panels[2]), ['stt-hant-recognizer', 'stt-hant-convert'],
     'Settings: the recognizer and Traditional output')
   assert.ok(panels[2].children.some((child) => child?.props?.['aria-labelledby'] === 'stt-hant-about-title'),
@@ -355,7 +355,8 @@ test('the conversion region is chosen by plain-language names', async () => {
     if (!groups.has(radio.props['data-group'])) groups.set(radio.props['data-group'], [])
     groups.get(radio.props['data-group']).push(radio)
   }
-  assert.deepEqual([...groups.keys()].sort(), ['mode', 'region', 'scope'], 'recording mode, listening scope and region')
+  assert.deepEqual([...groups.keys()].sort(), ['input-priority', 'mode', 'region', 'scope'],
+    'input priority, recording mode, listening scope and region')
   for (const [group, radios] of groups) {
     assert.equal(radios.filter((radio) => radio.props['aria-checked'] === 'true').length, 1, `${group}: one checked option`)
     assert.ok(radios.every((radio) => radio.type === 'button' && radio.props.tabIndex !== undefined), `${group}: roving tabindex`)
@@ -611,7 +612,7 @@ function hasText(elements, zh, key) {
  * be rendered again after an async update with `render()`. Every request the
  * panel makes is recorded, and `respond(url, body)` decides the JSON reply.
  */
-function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgent } = {}) {
+function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgent, audio, EventSource } = {}) {
   const elements = []
   const requests = []
   const fetchImpl = async (path, init = {}) => {
@@ -624,7 +625,8 @@ function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgen
     return { ok: true, status: 200, json: async () => respond?.(url, body) ?? {} }
   }
   const sandbox = loadSandbox({
-    storage, speech, reactRecords: elements, reactEffects: true, fetchImpl, userAgent, react: createLiveReact(elements),
+    storage, speech, reactRecords: elements, reactEffects: true, fetchImpl, userAgent, audio, EventSource,
+    react: createLiveReact(elements),
   })
   const { ctx, state } = createContext(speech)
   ctx.inject = (deps, callback) => {
@@ -637,7 +639,8 @@ function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgen
   const render = () => sandbox.react.render(panel.component, { t: (key) => key })
   render()
   return {
-    elements, requests, storage: sandbox.storage, zh: state.dictionaries['stt-hant'].zh, speech, render,
+    elements, requests, storage: sandbox.storage, zh: state.dictionaries['stt-hant'].zh,
+    speech, render, listeners: sandbox.listeners,
   }
 }
 
@@ -909,6 +912,117 @@ test('while ATVV is connected the remote microphone’s key does not also record
   })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(speech.catalogCalls, 0, 'the remote’s own microphone owns the press')
+})
+
+test('the input priority defaults to the remote, and choosing the system microphone stops it', async () => {
+  const remoteStatus = (enabled) => ({
+    support: 'supported', enabled, phase: enabled ? 'ready' : 'idle', device: 'RC003', seq: 4,
+    binding: { name: 'RC003', serial: 'AA:BB' },
+  })
+  const { elements, requests, storage, render } = mountConsole({
+    respond: (url, body) => {
+      if (url.includes('/stt-hant/remote-mic/enabled')) return remoteStatus(body?.enabled !== false)
+      if (url.includes('/stt-hant/remote-mic/status')) return remoteStatus(true)
+      return {}
+    },
+  })
+  await settle()
+  render()
+
+  const radiosOf = (records) => records
+    .filter((element) => element.props?.role === 'radio' && element.props['data-group'] === 'input-priority')
+  const radios = radiosOf(elements)
+  assert.deepEqual(radios.map((radio) => radio.props['data-value']), ['remote', 'system'])
+  assert.deepEqual(radios.map((radio) => radio.props['aria-checked']), ['true', 'false'],
+    'the remote is preferred out of the box')
+
+  radios.find((radio) => radio.props['data-value'] === 'system').props.onClick()
+  await settle()
+  assert.equal(storage['dsh-stt-hant.input.priority'], 'system', 'the choice is remembered')
+  assert.ok(
+    requests.some((entry) => entry.url.includes('/stt-hant/remote-mic/enabled') && entry.body?.enabled === false),
+    'the remote microphone is stopped, not left armed to capture the same words',
+  )
+
+  // A reload reads the stored choice back instead of defaulting to the remote.
+  const again = mountConsole({ storage: { ...storage }, respond: () => remoteStatus(false) })
+  await settle()
+  again.render()
+  assert.deepEqual(radiosOf(again.elements).map((radio) => radio.props['aria-checked']), ['false', 'true'])
+})
+
+test('a remote recording cancels a system-microphone recording of the same moment', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; sources.push(this) }
+    close() { this.closed = true }
+  }
+  const speech = createSpeech()
+  speech.transcribeCalls = 0
+  speech.transcribe = async () => {
+    speech.transcribeCalls += 1
+    return { ok: true, value: { text: '不應該辨識到', audioSeconds: 1, inferenceSeconds: 0 } }
+  }
+  const ui = mountConsole({
+    storage: { 'dsh-stt-hant.remote.start': JSON.stringify([key]) },
+    speech,
+    audio: fakeAudio(),
+    EventSource: FakeEventSource,
+    // The remote is connected but not capturing yet: the press below is the
+    // one that would otherwise open the system microphone.
+    respond: (url) => (url.includes('/stt-hant/remote-mic/status')
+      ? { support: 'supported', enabled: true, phase: 'ready', seq: 1 }
+      : {}),
+  })
+  await settle()
+  const press = () => {
+    const down = [...(ui.listeners.get('keydown') ?? [])]
+    down[0]({
+      key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+      repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+    })
+  }
+  const baseline = speech.catalogCalls
+  press()
+  await settle()
+  assert.equal(speech.catalogCalls, baseline + 1, 'the key opened the system microphone')
+
+  const stream = sources.find((source) => source.url.includes('/stt-hant/remote-mic/events'))
+  assert.ok(stream, 'the panel listens to the remote microphone stream')
+  stream.onmessage({
+    data: JSON.stringify({ support: 'supported', enabled: true, phase: 'recording', seq: 2 }),
+  })
+  await settle()
+  // The remote finished: the same key must now start a *new* recording instead
+  // of stopping the one the remote already discarded.
+  stream.onmessage({
+    data: JSON.stringify({ support: 'supported', enabled: true, phase: 'ready', seq: 3 }),
+  })
+  await settle()
+  press()
+  await settle()
+  assert.equal(speech.catalogCalls, baseline + 2, 'the cancelled session is gone, so the key starts a new one')
+  assert.equal(speech.transcribeCalls, 0, 'the system copy was discarded instead of transcribed a second time')
+})
+
+test('while the remote is recording a bound key does not open the system microphone', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const { listeners, speech } = mountConsole({
+    storage: { 'dsh-stt-hant.remote.start': JSON.stringify([key]) },
+    respond: (url) => (url.includes('/stt-hant/remote-mic/status')
+      ? { support: 'supported', enabled: true, phase: 'recording', seq: 3 }
+      : {}),
+  })
+  await settle()
+  const baseline = speech.catalogCalls
+  const down = [...(listeners.get('keydown') ?? [])]
+  down[0]({
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await settle()
+  assert.equal(speech.catalogCalls, baseline, 'one microphone at a time: the system one stays closed')
 })
 
 test('a global key from the host stream triggers the same recording path', async () => {
@@ -1382,9 +1496,10 @@ test('each thing has exactly one home across the three areas', async () => {
   assert.equal(count((element) => element.type === 'select' && element.props.id === 'stt-hant-language'), 1, 'one language picker')
   // The only checkbox in the console is the Traditional switch.
   assert.equal(count((element) => element.type === 'input' && element.props.type === 'checkbox'), 1, 'one Traditional switch')
-  assert.equal(count((element) => element.children.includes(zhLabel(zh, 'device.system'))), 1, 'one system microphone card')
-  assert.equal(count((element) => element.children.includes(zhLabel(zh, 'remoteMic.title'))), 1, 'one remote microphone card')
-  assert.equal(count((element) => element.children.includes(zhLabel(zh, 'recognizer.title'))), 1, 'one recognizer card')
+  assert.equal(count((element) => element.type === 'h2' && element.children.includes(zhLabel(zh, 'device.system'))), 1, 'one system microphone card')
+  assert.equal(count((element) => element.type === 'h2' && element.children.includes(zhLabel(zh, 'remoteMic.title'))), 1, 'one remote microphone card')
+  assert.equal(count((element) => element.type === 'h2' && element.children.includes(zhLabel(zh, 'recognizer.title'))), 1, 'one recognizer card')
+  assert.equal(count((element) => element.type === 'h2' && element.children.includes(zhLabel(zh, 'inputPriority.title'))), 1, 'one input-priority card')
 
   // "Push to talk" and "system-wide" are properties of the recording key: each
   // is one segmented control inside the system microphone card, never a toggle.

@@ -37,14 +37,18 @@ Bluetooth remote.
   `ctx.remote.speech` calls. Plain-JS module factory, no build step. The console
   has three areas — **Features** (a test recording: which microphone it records
   from, the record button, the transcript, and one three-way “where the text
-  goes” choice), **Devices** (the system microphone and the optional remote
+  goes” choice), **Devices** (one input-priority choice — the remote or the
+  system microphone — then the system microphone and the optional remote
   microphone, each with its own recording key; the system card also holds that
   key's mode — toggle or push-to-talk — and its listening scope) and
   **Settings** (the recognizer and its language, one Traditional-output switch
-  with the region picker and the glossary, and the versions). A summary strip
-  above the tabs jumps to wherever the microphone, the key, the output or the
-  region is changed. Text goes through the Client locale service (`stt-hant`,
-  Traditional Chinese + English); colours use `--dsw-alias-*` tokens only.
+  with the region picker and the glossary, and the versions). The two
+  microphones never record together: a press opens exactly one of them, and a
+  remote stream cancels a system recording of the same moment.
+  A summary strip above the tabs jumps to wherever the microphone, the key, the
+  output or the region is changed. Text goes through the Client locale service
+  (`stt-hant`, Traditional Chinese + English); colours use `--dsw-alias-*`
+  tokens only.
 
 See [docs/DETAIL.md](docs/DETAIL.md) for usage, the variant table, the remote
 control's limits, and the known boundaries (it is a lexical conversion, not a
@@ -70,6 +74,11 @@ and it works in three situations without any remote at all:
    listed, folded, under *About these keys*. **Each microphone keeps its own
    recording key**: the “Remote microphone (ATVV)” card in the same tab has its
    own row for the remote's microphone. A key belongs to exactly one of them.
+   **Only one microphone records at a time.** The **Devices** tab's “Input
+   priority” card picks which path stays armed — the remote by default, falling
+   back to the system microphone when it cannot connect (use whatever is
+   available); choosing the system microphone stops the remote microphone
+   instead of leaving it to capture the same words in the background.
 2. **Built-in voice input.** Turn on **Traditional output** in the console's
    **Settings** tab, or pick `SenseVoice（繁體）` in DSH's voice input
    settings (設定 → 語音輸入 → 識別服務): both write the same DSH setting, and
@@ -87,8 +96,9 @@ and it works in three situations without any remote at all:
    the timing numbers are folded away under the result.
 
 The console is three areas instead of one long column: **Features** (record a
-sample, read the result, choose where the text goes), **Devices** (the system
-microphone with its key, and the optional remote microphone) and **Settings**
+sample, read the result, choose where the text goes), **Devices** (the input
+priority, then the system microphone with its key and the optional remote
+microphone) and **Settings**
 (the recognizer, Traditional output with a plain-language region picker and a
 glossary, and the versions). Every idea has exactly one control, in the one
 area that owns it. A summary strip stays above the tabs — microphone →

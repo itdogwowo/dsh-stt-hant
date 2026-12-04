@@ -61,6 +61,7 @@ window.__ModuleLoader__.load({
       recordMigrated: 'dsh-stt-hant.record.migrated',
       outputMode: 'dsh-stt-hant.output.mode',
       remoteMic: 'dsh-stt-hant.remoteMic',
+      inputPriority: 'dsh-stt-hant.input.priority',
       globalKeys: 'dsh-stt-hant.global.keys',
       tab: 'dsh-stt-hant.tab',
     }
@@ -282,7 +283,6 @@ window.__ModuleLoader__.load({
             // there; a watched modifier reports both edges, so it can.
             const hotkeyOnly = globalKeysOwnInput() && globalKeysRuntime.status?.mode === 'hotkeys' && !this.polled
             if (this.hold && !hotkeyOnly) this.holdKey = { key: event.key, code: event.code }
-            micSession.polledTrigger = this.polled === true
             void micSession.start()
           }
         } else if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
@@ -356,10 +356,6 @@ window.__ModuleLoader__.load({
       token: 0,
       timer: 0,
       stopRequested: false,
-      // True when this recording was started by a watched modifier (the
-      // remote's own button): if the ATVV stream picks the same press up, that
-      // copy wins and this one is discarded.
-      polledTrigger: false,
       listeners: new Set(),
       snapshot() { return { phase: this.phase, error: this.error } },
       notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
@@ -368,6 +364,20 @@ window.__ModuleLoader__.load({
       async start() {
         if (this.phase === 'requesting' || this.phase === 'recording' || this.phase === 'transcribing') return
         if (speechNamespace === null) { this.setPhase('error', '語音服務尚未就緒'); return }
+        // The remote's stream is already capturing this speech. Opening the
+        // system microphone as well records the same words twice, so the press
+        // is refused rather than queued: one microphone at a time. The refusal
+        // is shown where both surfaces can see it, then clears itself.
+        if (remoteMicRuntime.status?.phase === 'recording') {
+          const notice = ++this.token
+          window.clearTimeout(this.timer)
+          this.setPhase('error', '遙控器正在收音：同一時間只會開一個麥克風。')
+          this.timer = window.setTimeout(() => {
+            if (notice === this.token && this.phase === 'error') this.setPhase('idle')
+          }, 2_500)
+          setRemoteMicNotice('遙控器正在收音：同一時間只會開一個麥克風。')
+          return
+        }
         const token = ++this.token
         window.clearTimeout(this.timer)
         this.stopRequested = false
@@ -529,6 +539,33 @@ window.__ModuleLoader__.load({
       },
     }
 
+    // ───────────────────── one microphone at a time ─────────────────────
+    // The system microphone and the remote's own microphone (ATVV) are two
+    // capture paths, and one press must never become two recordings. That is a
+    // hard rule, not a preference; what is a preference is which path gets the
+    // press when both could take it:
+    //   remote — the remote's microphone is armed, and when it cannot connect
+    //            the remote's button falls back to the selected device;
+    //   system — only the selected device, so the ATVV helper is stopped and
+    //            the remote's button is just another key.
+    // Choosing "system" therefore stops the remote microphone instead of
+    // leaving it armed to capture the same words in the background.
+    const INPUT_PRIORITIES = ['remote', 'system']
+    const storedPriority = store.read(STORAGE.inputPriority, '')
+
+    const inputPriority = {
+      value: INPUT_PRIORITIES.includes(storedPriority) ? storedPriority : 'remote',
+      listeners: new Set(),
+      snapshot() { return { value: this.value } },
+      notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
+      subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
+      set(next) {
+        this.value = INPUT_PRIORITIES.includes(next) ? next : 'remote'
+        store.write(STORAGE.inputPriority, this.value)
+        this.notify()
+      },
+    }
+
     /**
      * Type one finished transcript into the focused window through the host.
      * The host owns the native helper: this call only says what to type.
@@ -681,6 +718,10 @@ window.__ModuleLoader__.load({
      * recording with the selected microphone instead of doing nothing.
      */
     function remoteMicOwnsKey() {
+      // With the system microphone chosen as the priority the remote's button is
+      // an ordinary key: the helper is stopped, so waiting for it here would
+      // leave the key doing nothing.
+      if (inputPriority.value === 'system') return false
       if (store.read(STORAGE.remoteMic, '1') === '0') return false
       const status = remoteMicRuntime.status
       if (status === null || status === undefined) return false
@@ -715,14 +756,15 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
       }
       remoteMicRuntime.unavailable = false
-      // The remote's own microphone is now capturing this speech. If the same
-      // press also started the system microphone (the remote's button is bound
-      // in a microphone row rather than in the ATVV card), the system copy is
-      // discarded so the words are not transcribed twice.
-      if ((status?.phase === 'recording') && micSession.polledTrigger
+      // One microphone at a time. The remote's own stream is already capturing
+      // this speech, so a system-microphone recording of the same moment —
+      // whichever key started it: the remote's button bound in a microphone
+      // row, or a keyboard key — is discarded instead of transcribed twice.
+      // A press that arrives later is refused by micSession.start.
+      if (status?.phase === 'recording'
         && (micSession.phase === 'recording' || micSession.phase === 'requesting')) {
-        micSession.polledTrigger = false
         micSession.cancel()
+        setRemoteMicNotice('遙控器已開始收音：同時開啟的系統麥克風錄音已取消。')
       }
       if (!remoteMicRuntime.seeded && status) {
         remoteMicRuntime.seeded = true
@@ -1209,9 +1251,8 @@ window.__ModuleLoader__.load({
       'use.hint': '用目前的麥克風錄一段；結果只顯示在這裡，不會插入草稿。',
       'use.noKeyHint': '還沒有錄音鍵：到「設備」綁一顆 F 鍵（或遙控器鍵），就可以按鍵講話。',
       'use.goDevices': '去設備',
-      'use.source': '收音：{device}（{source}）',
-      'use.source.system': '系統麥克風',
-      'use.source.remote': '遙控器麥克風',
+      'use.source.system': '收音：{device}（系統麥克風）',
+      'use.source.remote': '收音：{device}（遙控器麥克風優先；試錄仍用系統麥克風）',
       'use.changeMic': '更換',
       'record.start': '開始錄音',
       'record.stop': '停止並辨識',
@@ -1252,9 +1293,17 @@ window.__ModuleLoader__.load({
       'output.hint.clipboard': '只複製，不插入也不貼上。',
       'output.globalDraftHint': '全域按鍵開著，但輸出是「插入 DSH 草稿」：你在其他視窗錄音時，文字仍然會進 DSH 草稿。想直接貼進正在用的視窗，把這裡改成「貼到前景視窗」。',
 
-      // 設備: the system microphone with its keys, then the optional remote microphone.
+      // 設備: the input priority, then the system microphone with its keys and
+      // the optional remote microphone.
       'device.system': '系統麥克風',
-      'device.system.hint': '鍵盤與遙控器的按鍵都用這支麥克風收音。',
+      'device.system.hint': '鍵盤錄音鍵用這支麥克風；遙控器連不上時，遙控器鍵也退回這裡。',
+      'inputPriority.title': '收音優先',
+      'inputPriority.hint': '兩個麥克風不會同時收音；這裡選先用哪一個。',
+      'inputPriority.remote': '遙控器',
+      'inputPriority.system': '系統麥克風',
+      'inputPriority.note.remote': '遙控器連得上就用遙控器收音；連不上時，遙控器那顆鍵自動退回系統麥克風。',
+      'inputPriority.note.system': '只用系統麥克風：遙控器麥克風會停用，避免同一顆鍵在兩邊各錄一次。在遙控器卡按「啟用」會把優先改回遙控器。',
+      'inputPriority.paused': '收音優先設為系統麥克風：遙控器麥克風已停用，下面這顆鍵改用系統麥克風收音。',
       'mic.label': '麥克風',
       'mic.default': '系統預設麥克風',
       'mic.named': '麥克風 {number}',
@@ -1264,7 +1313,7 @@ window.__ModuleLoader__.load({
       'mic.unavailable': '這個瀏覽器不支援錄音',
       'mic.loading': '尚未取得麥克風清單',
       'mic.missingDevice': '已中斷的麥克風',
-      'mic.bridge': '偵測到 BlackHole：遙控器自己的麥克風（ATVV）會經橋接 App 寫進這裡。選它，再用遙控器鍵觸發錄音。',
+      'mic.bridge': '偵測到 BlackHole：橋接 App 會把遙控器自己的麥克風（ATVV）寫進這裡。選它就不要同時啟用遙控器麥克風——兩條路一起開會重複收音。',
       'mic.useBridge': '用 BlackHole',
       'mic.bridgeSelected': '目前用 BlackHole 當麥克風：請確認 open-voice-bridge 正在執行，並用「按住說話」的遙控器鍵觸發。',
 
@@ -1473,9 +1522,8 @@ window.__ModuleLoader__.load({
       'use.hint': 'Record a sample with the selected microphone; the result stays here and is not inserted into the draft.',
       'use.noKeyHint': 'No recording key yet: bind an F-key (or the remote button) under Devices and you can start talking.',
       'use.goDevices': 'Go to devices',
-      'use.source': 'Microphone: {device} ({source})',
-      'use.source.system': 'system microphone',
-      'use.source.remote': 'remote microphone',
+      'use.source.system': 'Microphone: {device} (system microphone)',
+      'use.source.remote': 'Microphone: {device} (remote microphone preferred; the test recording still uses the system microphone)',
       'use.changeMic': 'Change',
       'record.start': 'Start recording',
       'record.stop': 'Stop and transcribe',
@@ -1516,9 +1564,17 @@ window.__ModuleLoader__.load({
       'output.hint.clipboard': 'Only copies; it neither inserts nor pastes.',
       'output.globalDraftHint': 'Global keys are on but the output is “insert into the DSH draft”: dictating from another window still fills the DSH draft. To type into the window you are actually using, switch the output here to “paste into the focused window”.',
 
-      // Devices: the system microphone with its keys, then the optional remote microphone.
+      // Devices: the input priority, then the system microphone with its keys
+      // and the optional remote microphone.
       'device.system': 'System microphone',
-      'device.system.hint': 'The keyboard and the remote’s buttons both record with this microphone.',
+      'device.system.hint': 'Keyboard recording keys use this microphone; the remote’s key falls back to it when the remote cannot connect.',
+      'inputPriority.title': 'Input priority',
+      'inputPriority.hint': 'The two microphones never record together; this picks which one is armed.',
+      'inputPriority.remote': 'Remote',
+      'inputPriority.system': 'System microphone',
+      'inputPriority.note.remote': 'While the remote connects it records; when it cannot, the remote’s key falls back to the system microphone.',
+      'inputPriority.note.system': 'System microphone only: the remote microphone is stopped so one key cannot record twice. “Enable” in the remote card switches the priority back.',
+      'inputPriority.paused': 'Input priority is the system microphone: the remote microphone is stopped, and the key below records with the system microphone.',
       'mic.label': 'Microphone',
       'mic.default': 'System default microphone',
       'mic.named': 'Microphone {number}',
@@ -1528,7 +1584,7 @@ window.__ModuleLoader__.load({
       'mic.unavailable': 'This browser cannot record audio',
       'mic.loading': 'Microphone list not available yet',
       'mic.missingDevice': 'Microphone disconnected',
-      'mic.bridge': 'BlackHole detected: a bridge app writes the remote’s own microphone (ATVV) into it. Select it, then trigger recording from the remote.',
+      'mic.bridge': 'BlackHole detected: a bridge app writes the remote’s own microphone (ATVV) into it. Select it and leave the remote microphone off — running both captures twice.',
       'mic.useBridge': 'Use BlackHole',
       'mic.bridgeSelected': 'Using BlackHole as the microphone: keep open-voice-bridge running and trigger recording with the remote’s push-to-talk key.',
 
@@ -2756,6 +2812,16 @@ window.__ModuleLoader__.load({
         }
       }, [remoteMic, remoteMicOn])
 
+      // Which capture path gets a press. The two never run together — the
+      // runtime above enforces that — so this is only which one stays armed.
+      const [priority, setPriorityState] = useState(() => inputPriority.value)
+      useEffect(() => {
+        const sync = () => setPriorityState(inputPriority.value)
+        const unsubscribe = inputPriority.subscribe(sync)
+        sync()
+        return unsubscribe
+      }, [])
+
       useEffect(() => {
         const release = retainRemoteMicRuntime()
         const unsubscribe = subscribeRemoteMicRuntime(() => {
@@ -3113,6 +3179,26 @@ window.__ModuleLoader__.load({
           setRemoteMicError(errorText(error))
         }
       }, [])
+
+      // "System microphone" is a promise that the remote will not capture: the
+      // remote streams by itself the moment its button is pressed, so leaving
+      // the helper armed would put the two microphones on the same words. The
+      // host persists the stop, so the next boot does not arm it again.
+      const pickInputPriority = useCallback((next) => {
+        inputPriority.set(next)
+        // Only a supported host has a helper to stop; elsewhere the status
+        // route has nothing to say and the request would just surface an error.
+        if (next === 'system' && remoteMic?.support === 'supported') void setRemoteMicEnabled(false)
+      }, [setRemoteMicEnabled, remoteMic])
+
+      // A helper left enabled by an earlier choice (or by another tab) is
+      // stopped as soon as the panel can see it, so the stored choice is what
+      // actually runs.
+      useEffect(() => {
+        if (priority !== 'system') return
+        if (remoteMic?.enabled !== true) return
+        void setRemoteMicEnabled(false)
+      }, [priority, remoteMic, setRemoteMicEnabled])
 
       const scanDevices = useCallback(async () => {
         setBindingBusy(true)
@@ -3613,6 +3699,10 @@ window.__ModuleLoader__.load({
         }, 1000)
       }, [hantText, rawText, injectCountdown, say])
 
+      // The remote takes the recording keys whenever it is armed; the test
+      // recording on this card still uses the system microphone, and the line
+      // says so instead of naming a device the button would not use.
+      const remoteInput = remoteMicOwnsKey()
       const recorderCard = h('section', {
         className: 'stt-card', id: 'stt-hant-recorder', 'aria-labelledby': 'stt-hant-recorder-title',
       },
@@ -3630,9 +3720,8 @@ window.__ModuleLoader__.load({
           )
           : null,
         h('div', { className: 'stt-row' },
-          h('span', { className: 'stt-note stt-grow' }, say('use.source', {
-            device: activeDeviceLabel,
-            source: say(remoteMicOwnsKey() ? 'use.source.remote' : 'use.source.system'),
+          h('span', { className: 'stt-note stt-grow' }, say(remoteInput ? 'use.source.remote' : 'use.source.system', {
+            device: remoteInput ? (remoteMic?.device || say('remoteMic.title')) : activeDeviceLabel,
           })),
           keySession
             ? h(StatusPill, { tone: keySession.tone, hint: say('keys.label') }, keySession.text)
@@ -3891,6 +3980,39 @@ window.__ModuleLoader__.load({
           )),
         )
 
+      // ── the input: one capture path at a time ──
+      // The rule itself lives in the runtime (a press opens one microphone, and
+      // the remote's stream cancels a system recording of the same moment); this
+      // control only says which path stays armed.
+      const priorityCard = h('section', {
+        className: 'stt-card', id: 'stt-hant-input-priority',
+        'aria-labelledby': 'stt-hant-input-priority-title',
+      },
+        h('div', { className: 'stt-card-head' },
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-input-priority-title' }, say('inputPriority.title')),
+          h('span', { className: 'stt-card-hint' }, say('inputPriority.hint')),
+        ),
+        segment({
+          labelledBy: 'stt-hant-input-priority-title', group: 'input-priority',
+          options: [
+            {
+              value: 'remote', text: say('inputPriority.remote'),
+              checked: priority === 'remote',
+              // A host without the BT helper cannot arm the remote at all; the
+              // choice stays visible so the fallback below is not a mystery.
+              disabled: remoteMic?.support === 'unsupported',
+              onPick: () => { pickInputPriority('remote') },
+            },
+            {
+              value: 'system', text: say('inputPriority.system'),
+              checked: priority === 'system',
+              onPick: () => { pickInputPriority('system') },
+            },
+          ],
+        }),
+        h('p', { className: 'stt-note' }, say(`inputPriority.note.${priority}`)),
+      )
+
       const systemCard = h('section', {
         className: 'stt-card', id: 'stt-hant-device-system', ref: systemCardRef,
         'aria-labelledby': 'stt-hant-device-system-title',
@@ -4011,7 +4133,12 @@ window.__ModuleLoader__.load({
             remoteMicSupported && bound
               ? h('button', {
                   type: 'button', className: 'stt-btn', 'data-primary': remoteMicOn ? 'false' : 'true',
-                  onClick: () => { void setRemoteMicEnabled(!remoteMicOn) },
+                  onClick: () => {
+                    // Enabling the remote is a statement about priority too: the
+                    // two capture paths never run side by side.
+                    if (priority === 'system') pickInputPriority('remote')
+                    void setRemoteMicEnabled(!remoteMicOn)
+                  },
                 }, remoteMicOn ? say('remoteMic.disable') : say('remoteMic.enable'))
               : null,
             remoteMicSupported && remoteMicPhase === 'error'
@@ -4045,8 +4172,10 @@ window.__ModuleLoader__.load({
         // The remote's own voice button: it records from the remote's own
         // microphone whenever the ATVV helper can take it.
         keyRow({ id: 'stt-hant-key-remote', which: 'remote', label: 'keys.row.remote', disabled: !remoteMicSupported }),
-        h('p', { className: 'stt-note' },
-          say(remoteMicOwnsKey() ? 'remoteMic.keyOwns' : 'remoteMic.keyFallback')),
+        priority === 'system'
+          ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('inputPriority.paused'))
+          : h('p', { className: 'stt-note' },
+            say(remoteMicOwnsKey() ? 'remoteMic.keyOwns' : 'remoteMic.keyFallback')),
         keysState.learning === 'remote'
           ? h('div', { className: 'stt-listening' }, say('recordingKeys.pressNow'))
           : null,
@@ -4322,7 +4451,7 @@ window.__ModuleLoader__.load({
       const devicesPanel = h('div', {
         className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-devices',
         'aria-labelledby': 'stt-hant-tab-devices', hidden: tab !== 'devices',
-      }, systemCard, remoteMicCard)
+      }, priorityCard, systemCard, remoteMicCard)
 
       const settingsPanel = h('div', {
         className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-settings',
