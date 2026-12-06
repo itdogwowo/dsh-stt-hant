@@ -4,6 +4,9 @@ import { EventEmitter } from 'node:events'
 
 import {
   createGlobalKeyBridge,
+  defaultGlobalKeyBinaryName,
+  defaultGlobalKeyScriptFor,
+  defaultGlobalKeySourceFor,
   globalKeySupportFor,
   normalizeLaunch,
   parseHelperLine,
@@ -55,15 +58,64 @@ function createBridge(overrides = {}) {
 
 test('platform support is explicit', () => {
   assert.equal(globalKeySupportFor('win32'), 'supported')
-  assert.equal(globalKeySupportFor('darwin'), 'planned')
+  assert.equal(globalKeySupportFor('darwin'), 'supported')
   assert.equal(globalKeySupportFor('linux'), 'unsupported')
 })
 
-test('a planned platform refuses to start instead of pretending', async () => {
-  const bridge = createGlobalKeyBridge({ platform: 'darwin', provision: async () => 'x' })
-  await assert.rejects(() => bridge.start(), /輸入監控/)
+test('an unsupported platform refuses to start instead of pretending', async () => {
+  const bridge = createGlobalKeyBridge({ platform: 'linux', provision: async () => 'x' })
+  await assert.rejects(() => bridge.start(), /不支援/)
   assert.equal(bridge.status().running, false)
-  assert.match(bridge.status().error, /macOS/)
+})
+
+test('each platform names its own helper source, binary and script', () => {
+  assert.match(defaultGlobalKeySourceFor('darwin'), /global-key\.swift$/)
+  assert.equal(defaultGlobalKeyBinaryName('darwin'), 'global-key')
+  assert.equal(defaultGlobalKeyScriptFor('darwin'), null, 'macOS has no interpreter fallback')
+  assert.match(defaultGlobalKeySourceFor('win32'), /global-key\.cs$/)
+  assert.equal(defaultGlobalKeyBinaryName('win32'), 'global-key.exe')
+  assert.match(defaultGlobalKeyScriptFor('win32'), /global-key\.py$/)
+})
+
+test('macOS runs the tap helper: tap mode, --tap on the command line', async () => {
+  const spawned = []
+  const child = createFakeChild()
+  const bridge = createGlobalKeyBridge({
+    platform: 'darwin',
+    cacheDir: '/tmp/cache',
+    provision: async () => '/tmp/cache/native/hash/global-key',
+    preferScripted: () => false,
+    spawn: (command, args) => {
+      spawned.push({ command, args })
+      return child
+    },
+    log: () => {},
+  })
+  await bridge.start()
+  assert.deepEqual(spawned, [{ command: '/tmp/cache/native/hash/global-key', args: ['--tap'] }])
+  child.say(JSON.stringify({ t: 'ready', version: 1, platform: 'darwin', mode: 'tap', devices: [] }))
+  const status = bridge.status()
+  assert.equal(status.support, 'supported')
+  assert.equal(status.mode, 'tap')
+  assert.equal(status.running, true)
+})
+
+test('a macOS tap event is mapped with Carbon key codes, both edges included', async () => {
+  const { bridge, child } = createBridge({
+    options: { platform: 'darwin', provision: async () => '/tmp/cache/global-key' },
+  })
+  await bridge.start()
+  child.say(JSON.stringify({ t: 'ready', mode: 'tap', devices: [] }))
+  // 0x64 is kVK_F8, 0x3e is kVK_RightControl — the remote's own button.
+  child.say(JSON.stringify({ t: 'key', down: true, vk: 0x64, scan: 0, shift: false }))
+  child.say(JSON.stringify({ t: 'key', down: false, vk: 0x64, scan: 0 }))
+  child.say(JSON.stringify({ t: 'key', down: true, vk: 0x3e, scan: 0, ctrl: true }))
+  const recent = bridge.status().recent
+  assert.equal(recent[2].key, 'F8')
+  assert.equal(recent[2].code, 'F8')
+  assert.equal(recent[1].down, false, 'the release arrives too, so push-to-talk works')
+  assert.equal(recent[0].key, 'Control')
+  assert.equal(recent[0].code, 'ControlRight')
 })
 
 test('starting spawns the helper and a ready line turns the status on', async () => {
@@ -298,6 +350,29 @@ test('the helper is started in hotkey mode, which never sees other keys', async 
   await bridge.start()
   assert.deepEqual(spawned[0].args, ['--hotkeys'])
   assert.equal(bridge.status().mode, 'hotkeys')
+})
+
+test('a helper still waiting for its permission is replaced, never joined by a second one', async () => {
+  // The macOS helper stays alive while the Input Monitoring grant is missing. A
+  // retry must take that one down first: two live taps would report every press
+  // twice.
+  const first = createFakeChild()
+  const second = createFakeChild()
+  const children = [first, second]
+  const bridge = createGlobalKeyBridge({
+    platform: 'darwin',
+    cacheDir: '/tmp/cache',
+    provision: async () => '/tmp/cache/global-key',
+    preferScripted: () => false,
+    spawn: () => children.shift(),
+    log: () => {},
+  })
+  await bridge.start()
+  first.say(JSON.stringify({ t: 'error', detail: 'macOS 要「輸入監控」權限' }))
+  await bridge.start()
+  assert.equal(bridge.status().starting, true, 'the replacement is on its way')
+  assert.equal(first.killed, true, 'the waiting helper is taken down before another starts')
+  assert.equal(second.killed, false)
 })
 
 test('binding a key writes the registration commands the helper understands', async () => {

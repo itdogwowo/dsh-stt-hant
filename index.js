@@ -21,7 +21,7 @@ import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
 import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.19.0'
+export const HOST_VERSION = '0.20.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -485,8 +485,12 @@ export function registerInjectRoutes(scope, textin, warn) {
  * @param scope - context with `webServer` injected.
  * @param keys - the global-key manager.
  * @param warn - diagnostics sink.
+ * @param {{platform?: string}} [options] - the platform whose key numbering the
+ *   bindings use; defaults to the running host, and tests pass it explicitly so
+ *   one suite covers both.
  */
-export function registerGlobalKeyRoutes(scope, keys, warn) {
+export function registerGlobalKeyRoutes(scope, keys, warn, options = {}) {
+  const platform = options.platform ?? process.platform
   const route = (kind, path, handler) => {
     scope.effect(() => {
       const dispose = scope.webServer.register({ kind, path, handler: guarded(warn, handler) })
@@ -546,10 +550,13 @@ export function registerGlobalKeyRoutes(scope, keys, warn) {
     const wanted = Array.isArray(body?.keys) ? body.keys : []
     const registered = []
     const skipped = []
+    // Which numbering a `vk` carries depends on the platform the host runs on:
+    // Windows virtual-key codes, or Carbon key codes on macOS. The key map owns
+    // both, so this route stays a plain translator.
     for (const entry of wanted) {
       const slot = typeof entry?.slot === 'string' ? entry.slot : ''
-      const hotkey = virtualKeyFor(entry)
-      const vk = hotkey ?? pollVirtualKeyFor(entry)
+      const hotkey = virtualKeyFor(entry, platform)
+      const vk = hotkey ?? pollVirtualKeyFor(entry, platform)
       if (slot === '' || vk === null) {
         skipped.push({
           slot,

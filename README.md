@@ -19,20 +19,32 @@ Bluetooth remote.
   and a glossary, editable live in the console's “Traditional output” card
   (persisted in `~/.dsh/cache/dsh-stt-hant/convert.json`).
 - Recording keys work in two modes: in-window (the page listens to `keydown`, so
-  DSH must have focus) and **global** (Windows only): the panel hands its
-  bindings to the host, which registers just those keys with Windows
-  (`RegisterHotKey` through `native/global-key.cs`). The helper never sees any
-  other key — that is the point: reading the whole keyboard is the shape of a
-  keylogger and managed machines quarantine it, while subscribing to one
-  shortcut is an ordinary thing every launcher does. A hotkey reports press
-  only, so an ordinary key is press-once/again; a lone modifier (the remote's
-  right Ctrl) cannot be a hotkey at all, so the helper instead asks Windows
-  about that one key every 30 ms, which reports press *and* release (holding
-  works) and never swallows it.
-  If the compiled helper is quarantined anyway, the host falls back to the same
-  protocol implemented in Python (`native/global-key.py`), which needs no
-  executable. The page listener steps aside while the stream is live, so one
-  press never records twice.
+  DSH must have focus) and **global**: the panel hands its bindings to the host,
+  which asks a small native helper to watch exactly those keys.
+  - **Windows** (`native/global-key.cs`) registers them with `RegisterHotKey`.
+    The helper never sees any other key — that is the point: reading the whole
+    keyboard is the shape of a keylogger and managed machines quarantine it,
+    while subscribing to one shortcut is an ordinary thing every launcher does.
+    A hotkey reports press only, so an ordinary key is press-once/again; a lone
+    modifier (the remote's right Ctrl) cannot be a hotkey at all, so the helper
+    instead asks Windows about that one key every 30 ms, which reports press
+    *and* release (holding works) and never swallows it. If the compiled helper
+    is quarantined anyway, the host falls back to the same protocol implemented
+    in Python (`native/global-key.py`), which needs no executable.
+  - **macOS** (`native/global-key.swift`) installs a listen-only `CGEventTap`,
+    which is the only way the OS exposes key presses from other apps. A tap sees
+    the whole keyboard, so the helper filters *inside itself* and writes only
+    the bound keys to its stdout: the DSH process never receives the rest, and
+    `listenOnly` means nothing is swallowed or rewritten. Press and release both
+    arrive, so push-to-talk works for any key, including the remote's lone right
+    Ctrl. The tap needs the one-time **Input Monitoring** permission (System
+    Settings › Privacy & Security › Input Monitoring); the helper asks for it,
+    says exactly what is missing, and starts watching as soon as it is granted.
+    The Swift helper is compiled on first use with the system `swiftc`
+    (Command Line Tools), into the same content-addressed cache as the other
+    helpers.
+  The page listener steps aside while the stream is live, so one press never
+  records twice.
 - Client: `sidebar.panellist` entry + `main` panel, using the existing
   `ctx.remote.speech` calls. Plain-JS module factory, no build step. The console
   has three areas — **Features** (a test recording: which microphone it records
@@ -240,6 +252,8 @@ node --check client.js
 | `lib/hant.js` | Simplified → Traditional, code/URL/path protection, glossary |
 | `lib/provider.js` | The `sensevoice-hant` provider |
 | `client.js` | Sidebar console (Features / Devices / Settings areas: test recording, output, microphones and their keys, recognizer, Traditional output) and the composer control |
+| `native/global-key.swift` | macOS global recording-key helper (listen-only event tap) |
+| `native/global-key.cs` | Windows global recording-key helper (RegisterHotKey + modifier polling) |
 | `native/atvv-capture.swift` | macOS ATVV capture helper (CoreBluetooth) |
 | `native/atvv-capture.cs` | Windows ATVV capture helper (WinRT GATT) |
 | `lib/native-bridge.js` | Host-side helper lifecycle: compile per platform, spawn, JSON lines, WAV spool |

@@ -20,7 +20,7 @@
 2. **功能**：
    - **測試錄音**：卡片寫明目前用哪支麥克風收音，右邊的「更換」會帶你到設備區的麥克風選擇。按「開始錄音」試錄，波形會跟著音量跑，最多到服務上限（面板會顯示秒數上限）；按「停止並辨識」送出；錄音可以按播放器重聽；錄音中按「取消」或 Esc 會丟棄這次錄音。繁體輸出開啟時，結果分成「繁體結果」與「簡體原文」兩欄並排，兩欄都能複製；關閉時只顯示一欄「辨識結果」。用錄音鍵錄音時，這張卡也會顯示「錄音中／辨識中」的狀態。尚未綁任何錄音鍵時，卡片頂部會出現一行提示和「去設備」按鈕。
    - 時間數字（音訊長度、推論時間、往返時間）與「測試注入（3 秒倒數）」收在結果下方的「診斷：時間與測試注入」摺疊區。測試注入把上面的結果貼到前景視窗，用來確認原生小幫手在這台電腦上能運作。
-   - **輸出**：「文字去向」是單一一個三選一——插入 DSH 草稿、貼到前景視窗、複製到剪貼簿；下方一行說明跟著選擇改變。全域按鍵開著卻選了草稿時，這裡會直接寫出那個組合的後果。
+   - **輸出**：「文字去向」是單一一個三選一——插入 DSH 草稿、貼到前景視窗、複製到剪貼簿；下方一行說明跟著選擇改變。全域按鍵開著卻選了草稿時，這裡會直接寫出那個組合的後果。**「貼到前景視窗」目前只有 Windows 有實作**（`native/textin.exe`），所以 macOS 開全域按鍵時，預設不會自動跳到那一項（會留在草稿並顯示上面的提示）。
 3. **設備**，三張卡：最上面是「收音優先」，下面兩張是兩支麥克風各自的設定與錄音鍵：
    - **收音優先**：「遙控器」（預設）或「系統麥克風」。兩個麥克風**永遠不會同時收音**，這裡決定哪一條路徑保持開啟：遙控器優先時，遙控器連得上就用它收音，連不上時遙控器那顆鍵自動退回系統麥克風（有什麼用什麼）；選系統麥克風會**停用**遙控器麥克風（宿主一併記住，下次啟動不會自己開），因為遙控器一按語音鍵就會在 BLE 上自己串流，留著它等於同一句話錄兩次。在遙控器卡按「啟用」會把優先改回遙控器。
    - **系統麥克風**：選麥克風、允許權限、重新整理（偵測到 BlackHole 時會建議改用）。這張卡也是鍵盤與遙控器錄音鍵的家：
@@ -106,7 +106,7 @@
 
 行為邊界：
 
-- **視窗有焦點時生效**：按鍵監聽掛在 `window` 上，面板關著也能用；DSH 視窗沒有焦點時收不到。要跨 App 就打開下面「全域按鍵」（Windows 已支援）。
+- **視窗有焦點時生效**：按鍵監聽掛在 `window` 上，面板關著也能用；DSH 視窗沒有焦點時收不到。要跨 App 就打開下面「全域按鍵」（Windows 與 macOS 都已支援）。
 - **綁定的鍵會被攔下來**：該鍵的 `keydown` 會 `preventDefault`，不會再傳給頁面其他部分。**綁一般字母或 Enter 會和打字衝突**，建議綁 F 鍵或遙控器專用鍵。
 - **打字時仍會觸發**：錄音鍵是使用者明確綁定的，所以在輸入框內也會觸發；這是和舊版「只在面板開著、輸入框內不觸發」不同的地方。請選不會打字的鍵。
 - **一顆鍵只屬於一個插槽**：同一個鍵綁到另一列（包括遙控器麥克風那一列）時，會自動從原本那列移除，避免「按一下同時開始又停止」或兩個麥克風同時錄。
@@ -114,31 +114,37 @@
 - **綁定模式會自己收尾**：8 秒內沒按鍵、按 Esc、或在面板外點一下，都會取消綁定；可以綁組合鍵（會連修飾鍵一起記下、精確比對），也可以**單獨綁一顆修飾鍵**（遙控器的語音鍵就是右 Ctrl）——單獨的修飾鍵只比對 key＋code，所以左右 Ctrl 分得開。綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。
 - 「開始／停止」「停止（錄音中）」兩列最多各兩顆，遙控器麥克風那一列只有一顆；兩列不小心有同一個鍵時會提示，且以「開始／停止」優先。
 
-### 全域按鍵（Windows）
+### 全域按鍵（Windows 與 macOS）
 
 錄音鍵預設只監聽 DSH 視窗的 `keydown`，所以視窗沒有焦點時按下去沒有反應。設備區「系統麥克風」卡的「監聽範圍」選「整個系統」，打開後由宿主跑一支小幫手。
 
-**運作模式是系統快捷鍵（`RegisterHotKey`），加上對單一修飾鍵的狀態查詢，不是讀鍵盤。** 面板把綁定（`toggle`／`stop`／`remote`）交給宿主，宿主用 `lib/key-map.js` 的 `virtualKeyFor()` 換成 virtual-key，再經 stdin 的 `clear` / `bind <slot> <vk>` / `watch <slot> <vk>` / `commit` 指令叫小幫手訂閱。普通鍵（F 鍵、字母、方向鍵…）註冊成系統快捷鍵：之後 Windows 只會通知小幫手「你訂閱的那顆鍵被按了」（`WM_HOTKEY`），其他按鍵它一個都看不到——這正是它跟 keylogger 的分界。單獨的修飾鍵（遙控器那粒右 Ctrl）**不可能**當快捷鍵（Windows 的快捷鍵一定是 `MOD_* + 一個普通鍵`），所以改用 `watch`：小幫手只對那一顆鍵問 `GetAsyncKeyState`，按落與放開都會報，而且不會吞掉那顆鍵。
+**同一份 stdin/stdout 協議，兩種實作。** 面板把綁定（`toggle`／`stop`／`remote`）交給宿主，宿主用 `lib/key-map.js` 的 `virtualKeyFor(binding, platform)` 換成該平台的原生鍵號（Windows 是 virtual-key，macOS 是 Carbon key code），再經 stdin 的 `clear` / `bind <slot> <vk>` / `watch <slot> <vk>` / `commit` 指令叫小幫手訂閱；小幫手只吐 JSON lines（`ready` / `bound` / `key` / `error`），宿主用 `mapRawKey(raw, platform)` 換回瀏覽器的 `{key, code}`。
 
-1. **小幫手**（`native/global-key.cs`，第一次使用時用 `csc.exe` 編譯，或先跑 `native/build.ps1 -Target globalkey`）：建立 message-only 隱藏視窗，把宿主要求的鍵註冊成系統快捷鍵，收到 `WM_HOTKEY` 就吐一行 `{"t":"hotkey","id":"toggle","vk":120}`。被 `watch` 的修飾鍵則靠一個 30 ms 的 `SetTimer`（`WM_TIMER`）查 `GetAsyncKeyState`，只在狀態改變時吐 `{"t":"hotkey","id":"remote","vk":163,"down":true,"poll":true}`（放開時 `down:false`）。`{"t":"bound","keys":[...],"failed":[...]}` 回報實際訂閱成功的鍵（`failed` 帶 Win32 錯誤碼，最常見是 1409 已被其他程式佔用）。
-2. **宿主換名字**：`lib/key-map.js` 的 `mapVirtualKey()` 把 vk 換回瀏覽器的 `{key, code}`，事件經 SSE（`/stt-hant/keys/events`）推給面板與對話框控制，兩邊都餵同一個 `recordingKeys.handleDown`——所以「哪顆鍵錄音」的邏輯只有一份。
-3. **不會觸發兩次**：串流活著時（`globalKeysOwnInput()`），頁面自己的 `keydown` 監聽會讓路；串流斷線或未開啟時，頁面監聽接手，錄音鍵仍然可用。
-4. **事件只送一次**：狀態帶著最近 8 個事件的遞增 id，重連或輪詢回看時只補未見過的；第一次收到的狀態只當基準線，不會拿歷史事件去開錄音。
-5. **編譯版被端點防護隔離時自動降級**：宿主先試編譯好的 exe；它若在說 `ready` 之前就死掉（Cortex XDR 的隔離就是這樣），宿主會改用 `native/global-key.py`——同一份協議、同一個行為，但載體是已受信任的 `python.exe`，不編譯任何執行檔。`DSH_STT_HANT_PYTHON` 可指定解譯器。
-6. **遙控器兩條路都通**：遙控器語音鍵走 ATVV 音訊流（`voice-start` / `voice-stop`）時，按住說話由音訊流本身決定；ATVV 沒連上時，同一粒鍵（右 Ctrl）經上面的 `watch` 路徑仍然可以在任何視窗觸發系統麥克風錄音，而且有 key-up，所以按住也成立。
+- **Windows：系統快捷鍵（`RegisterHotKey`）＋單一修飾鍵查詢。** 普通鍵（F 鍵、字母、方向鍵…）註冊成系統快捷鍵：之後 Windows 只會通知小幫手「你訂閱的那顆鍵被按了」（`WM_HOTKEY`），其他按鍵它一個都看不到——這正是它跟 keylogger 的分界。單獨的修飾鍵（遙控器那粒右 Ctrl）**不可能**當快捷鍵（Windows 的快捷鍵一定是 `MOD_* + 一個普通鍵`），所以改用 `watch`：小幫手只對那一顆鍵問 `GetAsyncKeyState`，按落與放開都會報，而且不會吞掉那顆鍵。
+- **macOS：listen-only 的 `CGEventTap`。** 系統不提供「只訂閱一顆鍵」的 API，tap 天生是整副鍵盤；小幫手因此**在自己內部就把不屬於綁定的鍵丟掉**——DSH 進程只會收到你綁定的那幾顆鍵，其餘按鍵既不過管道、也不落盤。tap 是 `.listenOnly`，不會改寫或吞掉任何事件，打字不受影響；而且按落與放開都收得到，所以遙控器那粒右 Ctrl 直接按住說話，不需要輪詢。
+
+1. **Windows 小幫手**（`native/global-key.cs`，第一次使用時用 `csc.exe` 編譯，或先跑 `native/build.ps1 -Target globalkey`）：建立 message-only 隱藏視窗，把宿主要求的鍵註冊成系統快捷鍵，收到 `WM_HOTKEY` 就吐一行 `{"t":"hotkey","id":"toggle","vk":120}`。被 `watch` 的修飾鍵則靠一個 30 ms 的 `SetTimer`（`WM_TIMER`）查 `GetAsyncKeyState`，只在狀態改變時吐 `{"t":"hotkey","id":"remote","vk":163,"down":true,"poll":true}`（放開時 `down:false`）。`{"t":"bound","keys":[...],"failed":[...]}` 回報實際訂閱成功的鍵（`failed` 帶 Win32 錯誤碼，最常見是 1409 已被其他程式佔用）。
+2. **macOS 小幫手**（`native/global-key.swift`，第一次使用時用系統的 `swiftc` 編譯到 cache；沒有 Xcode Command Line Tools 時面板會寫出 `xcode-select --install`）：`CGEvent.tapCreate(.cgSessionEventTap, .headInsertEventTap, .listenOnly)` 只訂閱 `keyDown`／`keyUp`／`flagsChanged`，收到事件先比對綁定集合，命中才吐 `{"t":"key","down":true,"vk":100,"scan":0,...}`。修飾鍵的 `flagsChanged` 以「左右裝置位 + 通用修飾位」判斷壓下或放開（合成或重映射事件只有通用位），按同一顆鍵只報一次邊緣。tap 被系統暫時停用（`tapDisabledByTimeout`）時會在回呼裡重新啟用。
+3. **宿主換名字**：`lib/key-map.js` 的 `mapVirtualKey(vk, platform)` 把 vk 換回瀏覽器的 `{key, code}`，事件經 SSE（`/stt-hant/keys/events`）推給面板與對話框控制，兩邊都餵同一個 `recordingKeys.handleDown`——所以「哪顆鍵錄音」的邏輯只有一份。
+4. **不會觸發兩次**：串流活著時（`globalKeysOwnInput()`），頁面自己的 `keydown` 監聽會讓路；串流斷線或未開啟時，頁面監聽接手，錄音鍵仍然可用。
+5. **事件只送一次**：狀態帶著最近 8 個事件的遞增 id，重連或輪詢回看時只補未見過的；第一次收到的狀態只當基準線，不會拿歷史事件去開錄音。
+6. **編譯版被端點防護隔離時自動降級**：宿主先試編譯好的 exe；它若在說 `ready` 之前就死掉（Cortex XDR 的隔離就是這樣），宿主會改用 `native/global-key.py`——同一份協議、同一個行為，但載體是已受信任的 `python.exe`，不編譯任何執行檔。`DSH_STT_HANT_PYTHON` 可指定解譯器。
+7. **遙控器兩條路都通**：遙控器語音鍵走 ATVV 音訊流（`voice-start` / `voice-stop`）時，按住說話由音訊流本身決定；ATVV 沒連上時，同一粒鍵（右 Ctrl）經上面的 `watch` 路徑仍然可以在任何視窗觸發系統麥克風錄音，而且有 key-up，所以按住也成立。
 
 路由：`GET /stt-hant/keys/status`、`POST /stt-hant/keys/start`、`POST /stt-hant/keys/stop`、`POST /stt-hant/keys/bind`、`GET /stt-hant/keys/events`（SSE），全部走同一套同源 loopback 防護（`lib/http-fence.js`）。
 
 限制：
 
-- **輸出預設跟隨全域按鍵**：全域按鍵開著、而使用者未明確選過輸出模式時，完成的文字會**貼到前景視窗**（經 `native/textin.exe`：備份剪貼簿 → Ctrl+V → 還原），而不是留在 DSH 草稿。否則就會出現「外面按鍵有反應、但看不到文字」——文字其實進了 DSH 的草稿。在面板選過一次就以使用者的選擇為準（`dsh-stt-hant.output.mode`）。
-- **快捷鍵只有「按一下」，沒有 key-up**：Windows 的快捷鍵不報放開，所以綁 F 鍵時是「按一下開始、再按一下結束」，面板的「按住說話」對它無效。綁單獨修飾鍵（遙控器那粒右 Ctrl）則走 `watch`，有 key-up、可以按住、也不會吞掉那顆鍵。
-- **快捷鍵會吞掉那顆鍵**：註冊成快捷鍵後其他程式收不到它，所以請綁 F 鍵。綁一般字母會令該字母在整個系統打不出來；`watch` 的路徑不會吞鍵，但也只有修飾鍵（左右 Ctrl／Shift／Alt／Win）能走這條路，其他鍵一律當快捷鍵。
+- **輸出預設跟隨全域按鍵（Windows）**：全域按鍵開著、而使用者未明確選過輸出模式時，完成的文字會**貼到前景視窗**（經 `native/textin.exe`：備份剪貼簿 → Ctrl+V → 還原），而不是留在 DSH 草稿。否則就會出現「外面按鍵有反應、但看不到文字」——文字其實進了 DSH 的草稿。在面板選過一次就以使用者的選擇為準（`dsh-stt-hant.output.mode`）。**macOS 不會自動跳到這一項**：貼到前景視窗的小幫手只有 Windows 版，所以 macOS 留在草稿，並由面板直接寫出那個後果。
+- **（Windows）快捷鍵只有「按一下」，沒有 key-up**：Windows 的快捷鍵不報放開，所以綁 F 鍵時是「按一下開始、再按一下結束」，面板的「按住說話」對它無效。綁單獨修飾鍵（遙控器那粒右 Ctrl）則走 `watch`，有 key-up、可以按住、也不會吞掉那顆鍵。
+- **（Windows）快捷鍵會吞掉那顆鍵**：註冊成快捷鍵後其他程式收不到它，所以請綁 F 鍵。綁一般字母會令該字母在整個系統打不出來；`watch` 的路徑不會吞鍵，但也只有修飾鍵（左右 Ctrl／Shift／Alt／Win）能走這條路，其他鍵一律當快捷鍵。
 - **同一個鍵綁在麥克風列（而不是 ATVV 卡）**：ATVV 連上時，同一次按下會同時開系統麥克風。client 見到 ATVV 狀態轉為 `recording` 就丟棄系統麥克風那一份（`micSession.polledTrigger`），所以同一句話不會出兩段字。想完全避免就把它綁在 ATVV 卡的按鍵列。
 - **管理員權限的視窗**：快捷鍵是全域的，這條限制在 hotkey 模式下不存在。
-- **端點防護**：編譯版 exe 仍可能被當成 keylogger 隔離（見 `docs/PITFALLS.md`）。宿主會自動降級到 Python 版；若連 Python 都沒有，面板會寫出原因。
-- **不要重複試 exe**：第一次降級成功後，宿主會在 cache 目錄寫 `global-key.no-exe` 標記，之後每次啟動直接走 Python，不再編譯、不再啟動任何執行檔。`DSH_STT_HANT_GLOBAL_KEY_RUNTIME=script` 亦可強制腳本版（`=exe` 則強制執行檔）；`DSH_STT_HANT_PYTHON` 指定解譯器。
-- **macOS 未支援**：要「輸入監控／輔助使用」權限，排在最後。
+- **（Windows）端點防護**：編譯版 exe 仍可能被當成 keylogger 隔離（見 `docs/PITFALLS.md`）。宿主會自動降級到 Python 版；若連 Python 都沒有，面板會寫出原因。
+- **（Windows）不要重複試 exe**：第一次降級成功後，宿主會在 cache 目錄寫 `global-key.no-exe` 標記，之後每次啟動直接走 Python，不再編譯、不再啟動任何執行檔。`DSH_STT_HANT_GLOBAL_KEY_RUNTIME=script` 亦可強制腳本版（`=exe` 則強制執行檔）；`DSH_STT_HANT_PYTHON` 指定解譯器。
+- **macOS 要一次「輸入監控」權限**：系統設定 › 隱私權與安全性 › 輸入監控，勾選 DeepSeek Harness；小幫手在權限到手前不會假裝在工作，面板會寫出這條路徑並繼續等（有時要重啟 DSH）。權限是給 DSH 這個應用程式的，不是給某一支執行檔。
+- **macOS 沒有「只訂閱一顆鍵」**：tap 在系統層收全部鍵盤事件，但小幫手只把綁定的鍵寫進管道，DSH 進程看不到其他按鍵；`listenOnly` 也保證不會吞掉、改寫任何按鍵。Windows 的 hotkey 路徑才是連系統都不通知小幫手其他按鍵。
+- **macOS 的 F 鍵**：如果鍵盤把 F1–F12 設成媒體鍵（預設），單獨按 F 鍵不會產生鍵盤事件，tap 收不到；遙控器的按鍵不受影響。要綁 F 鍵請按 `fn`（或改系統設定），或直接綁遙控器那粒修飾鍵。
 
 ### 遙控器自己的麥克風（ATVV）
 
@@ -214,7 +220,7 @@ RC003 有麥克風，但**它不是作業系統的音訊端點**，所以面板�
 
 ## 驗證
 
-- `node --test`：涵蓋宿主端轉換／provider／遞迴回歸、遙控器麥克風的 bridge（平台探測、Windows 編譯參數、預編譯優先、spawn 協議、沙箱內嵌 WAV）、SSE 事件流（單元層：GET 的 req close 不會結束串流；真實 socket：連線後 300 ms 仍開著、狀態變更即推送、斷線即退訂）與 39 個客戶端測試（module id、locale 字典對齊與全數有引用、靜態與動態文案鍵、slot 註冊、disposer、CSS class 雙向對齊、功能／設備／設定三個區域與記住的分頁、每個設定只有一個歸屬、三選一輸出與舊複製旗標、繁體開關與「不動刻意選的 provider」、隱藏繁體模型列、錄音鍵實際送到輸出位置、遙控器卡的掃描→綁定→啟用、地區選項用語與方向鍵、面板／對話框 render、對話框晶片經過收音／辨識／完成時只換圖示而文字不變、沒有遙控器時錄音鍵仍會啟動麥克風路徑）。
+- `node --test`：涵蓋宿主端轉換／provider／遞迴回歸、遙控器麥克風的 bridge（平台探測、Windows 編譯參數、預編譯優先、spawn 協議、沙箱內嵌 WAV）、SSE 事件流（單元層：GET 的 req close 不會結束串流；真實 socket：連線後 300 ms 仍開著、狀態變更即推送、斷線即退訂）與 42 個客戶端測試（module id、locale 字典對齊與全數有引用、靜態與動態文案鍵、slot 註冊、disposer、CSS class 雙向對齊、功能／設備／設定三個區域與記住的分頁、每個設定只有一個歸屬、三選一輸出與舊複製旗標、繁體開關與「不動刻意選的 provider」、隱藏繁體模型列、錄音鍵實際送到輸出位置、遙控器卡的掃描→綁定→啟用、地區選項用語與方向鍵、面板／對話框 render、對話框晶片經過收音／辨識／完成時只換圖示而文字不變、沒有遙控器時錄音鍵仍會啟動麥克風路徑）。
 - `node --check client.js`／`index.js`：語法。
 - 執行中的 DSH：`sidebar.panellist` 與 `main` 兩個 slot 都已註冊（`cordis_inspect_query`）。
 - 本文件沒有在運行頁面上做視覺驗證；面板若 render 失敗，內建的 error boundary 會把錯誤顯示在面板裡，不會只剩空白。

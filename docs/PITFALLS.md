@@ -569,3 +569,44 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
 3. **不要嘗試關端點防護。** 受管機器由 IT 管理、有 tamper protection；
    要永久放行只能由 IT 在管理台加 scoped exception（process／路徑／規則）。
 4. 這是 EDR 的**誤報**，不是插件要改行為；helper 已用 Python 降級，不需要再改。
+
+## 2026-12-06：macOS 全域按鍵——唔要權限的那條路，同三個合成事件假象
+
+**目標**：macOS 都想要「整個系統」錄音鍵，最好連「輸入監控」權限都不用。
+
+**查證結果**
+
+- **Carbon `RegisterEventHotKey` 在 macOS 27 仍然註冊成功**（bare F19、
+  `Cmd+Shift+F18` 都回 `noErr`，`ref != nil`），唔需要 TCC。但它有兩個死穴：
+  1. 表達不到「單獨一顆修飾鍵」——而遙控器嗰粒就係右 Ctrl；
+  2. Sequoia 起，部分修飾組合（例如 option+shift）註冊會回 `-9868`
+     （Apple Developer Forums 有報告，Hammerspoon #3699 亦中）。
+  所以 macOS 唔行 hotkey 路線，改用 **listen-only `CGEventTap`**：
+  按落／放開都有（按住說話成立）、唔會吞鍵、任何鍵都收得到。
+
+- **tap 天生看整副鍵盤**：系統沒有「只訂閱一顆鍵」的 API。小幫手要在**自己
+  內部**過濾，只把綁定的鍵寫入 stdout——DSH 進程永遠收不到其餘按鍵。
+  專案文案不可以再寫「其他按鍵一個都看不到」，要寫「不會送進 DSH」。
+
+**三個會令測試講大話的假象**
+
+1. **合成鍵不一定送到 tap**：`CGEventPost` 要 Accessibility 才注入普通
+   keyDown/keyUp；但**修飾鍵的 flagsChanged 不需要**。結果是「合成 F8 冇
+   反應、合成右 Ctrl 有反應」，看上去似 tap 壞，其實係發射端冇權限。
+   驗證時要同時印 `AXIsProcessTrusted()`；唔係 true 就唔可以用合成普通鍵。
+2. **TCC 對未簽名執行檔按路徑認人**：同一份程式碼重新編譯到另一個路徑，
+   授權就冇了；`AXIsProcessTrusted()` 會由 true 靜靜變 false。用舊的、
+   已授權的那支 poster 才重現得到。
+3. **合成／重映射的修飾鍵可能只有通用位**：真機 `flagsChanged` 帶左右裝置
+   位（右 Ctrl `0x2000`），合成事件可能只有 `maskControl`。只認裝置位會把
+   「按下」判成「放開」——要 `(flags & deviceBit) || flags.contains(genericMask)`。
+
+**順手踩到的**
+
+- tap 會被系統停用（`tapDisabledByTimeout`／`tapDisabledByUserInput`），
+  要在回呼裡 `CGEvent.tapEnable(tap:enable:)` 重新啟用，否則用一陣就靜音。
+- `swiftc` 的 module cache 預設在 `/var/folders/...`，DSH 的沙箱同 agent 的
+  檔案政策都可能寫不進去；編譯時要 `-module-cache-path <cache>/module-cache`。
+- 權限到手前唔好報 `ready`：小幫手要繼續等（每 2 秒檢查一次
+  `CGPreflightListenEventAccess()`），一授權就自己接上；面板同時寫出系統設定
+  路徑，唔好只寫「失敗」。

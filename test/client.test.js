@@ -670,10 +670,10 @@ function hasText(elements, zh, key) {
  * be rendered again after an async update with `render()`. Every request the
  * panel makes is recorded, and `respond(url, body)` decides the JSON reply.
  */
-function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgent, audio, EventSource } = {}) {
+function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgent, audio, EventSource, fetchImpl: fetchOverride } = {}) {
   const elements = []
   const requests = []
-  const fetchImpl = async (path, init = {}) => {
+  const fetchImpl = fetchOverride ?? (async (path, init = {}) => {
     let body = null
     if (init.body !== undefined) {
       try { body = JSON.parse(String(init.body)) } catch { body = String(init.body) }
@@ -681,7 +681,7 @@ function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgen
     const url = String(path)
     requests.push({ url, method: init.method ?? 'GET', body })
     return { ok: true, status: 200, json: async () => respond?.(url, body) ?? {} }
-  }
+  })
   const sandbox = loadSandbox({
     storage, speech, reactRecords: elements, reactEffects: true, fetchImpl, userAgent, audio, EventSource,
     react: createLiveReact(elements),
@@ -1234,6 +1234,73 @@ test('binding a recording key turns global keys on by default on Windows', async
   assert.equal(storage['dsh-stt-hant.global.keys'], undefined, 'the default is not persisted as a choice')
 })
 
+test('on macOS the system-wide helper waits for an explicit choice', async () => {
+  // The macOS helper asks for Input Monitoring; that prompt has to follow a
+  // choice the user made, not a panel that mounted while a key was bound.
+  const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }
+  const requests = []
+  const fetchImpl = async (path, init = {}) => {
+    requests.push({ url: String(path), method: init.method ?? 'GET' })
+    return { ok: true, status: 200, json: async () => ({}) }
+  }
+  const speech = createSpeech()
+  const { plugin } = loadSandbox({
+    storage,
+    speech,
+    reactEffects: true,
+    fetchImpl,
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const composer = state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  composer.component({ t: (name) => name, inputActions: { captureInsertion: () => null, insertText: () => true } })
+  await settle()
+  assert.ok(
+    !requests.some((entry) => entry.url.includes('/stt-hant/keys/start')),
+    'nothing starts the helper until “System-wide” is chosen',
+  )
+})
+
+test('a host that has no key routes is named as a version skew, not “HTTP 405”', async () => {
+  // A DSH whose host half predates the routes answers a bare 405 from its
+  // static fallback; showing "HTTP 405" would blame the user for a stale host.
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const storage = {
+    'dsh-stt-hant.remote.start': JSON.stringify([key]),
+    'dsh-stt-hant.global.keys': '1',
+  }
+  const requested = []
+  const fetchImpl = async (path) => {
+    const url = String(path)
+    requested.push(url)
+    if (url.includes('/stt-hant/keys/')) {
+      return { ok: false, status: 405, json: async () => { throw new Error('no body') } }
+    }
+    return { ok: true, status: 200, json: async () => ({}) }
+  }
+  class FakeEventSource {
+    constructor(url) { this.url = url }
+    close() {}
+  }
+  const { elements, render, zh } = mountConsole({ storage, fetchImpl, EventSource: FakeEventSource })
+  await settle()
+  render()
+  assert.ok(
+    requested.some((url) => url.includes('/stt-hant/keys/start')),
+    'the panel really asked the host to start the helper',
+  )
+  const text = JSON.stringify(elements.map((element) => element.children))
+  assert.ok(text.includes(zh['globalKeys.hostTooOld']), 'the panel names the stale host')
+  assert.doesNotMatch(text, /HTTP 405/)
+})
+
 test('with global keys on, an untouched output setting points at the focused window', async () => {
   const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
   const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }
@@ -1261,6 +1328,37 @@ test('with global keys on, an untouched output setting points at the focused win
   )
   assert.ok(outputSelect, 'the output choice is rendered')
   assert.equal(outputSelect.props.value, 'focused', 'text follows the user to the focused window')
+})
+
+test('on macOS an untouched output setting stays on the draft, which injection cannot serve yet', async () => {
+  // `native/textin.exe` is Windows-only, so pointing macOS at "focused window"
+  // would promise text that can never arrive.
+  const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
+  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }
+  const elements = []
+  const speech = createSpeech()
+  const { plugin } = loadSandbox({
+    storage,
+    speech,
+    reactRecords: elements,
+    reactEffects: true,
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, running: true, recent: [], seq: 0 }) }),
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const panel = state.slots.find((row) => row.entry?.name === 'main')
+  panel.component({ t: (name) => name })
+  const outputSelect = elements.find(
+    (element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode',
+  )
+  assert.ok(outputSelect, 'the output choice is rendered')
+  assert.equal(outputSelect.props.value, 'draft', 'the macOS default does not promise a working injection')
 })
 
 test('an explicit output choice is not overridden by the global-key default', async () => {

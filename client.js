@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.19.0'
+    const PLUGIN_VERSION = '0.20.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     /**
@@ -930,7 +930,9 @@ window.__ModuleLoader__.load({
      * '1'/'0' is the user's explicit choice. With no recorded choice, a bound
      * recording key is taken as "this key should work from anywhere" on Windows:
      * that is what the binding is for, and hotkey mode never reads the keyboard.
-     * macOS keeps the in-window behaviour until its helper exists.
+     * macOS stays in-window by default: its helper asks for the Input Monitoring
+     * permission, and a permission prompt must follow a choice the user made,
+     * not a panel that happened to mount.
      */
     function initialGlobalKeysEnabled() {
       const stored = store.read(STORAGE.globalKeys, '')
@@ -951,6 +953,9 @@ window.__ModuleLoader__.load({
       enabled: initialGlobalKeysEnabled(),
       status: null,
       error: null,
+      // The host answered 404/405 for a key route: this DSH still runs an older
+      // plugin whose host half never registered them.
+      hostTooOld: false,
       stream: null,
       polling: false,
       timer: 0,
@@ -966,6 +971,7 @@ window.__ModuleLoader__.load({
           enabled: this.enabled,
           status: this.status,
           error: this.error,
+          hostTooOld: this.hostTooOld,
           skipped: this.skipped,
           platform: this.status?.platform ?? null,
           support: this.status?.support ?? null,
@@ -978,12 +984,24 @@ window.__ModuleLoader__.load({
       },
     }
 
+    /**
+     * Whether text can be injected into the focused app at all. That helper is
+     * Windows-only for now (`native/textin.exe`), so on macOS the automatic move
+     * below would point the default at a mode that cannot work yet.
+     */
+    function canInjectIntoFocusedApp() {
+      try { return /Windows/i.test(navigator.userAgent) } catch { return false }
+    }
+
     // With the recording keys already working in any app, the transcript has to
     // land where the user is typing too; leaving it in a DSH draft behind the
     // window is exactly the "I see the key, but no text" report. Only the
     // untouched default moves — an explicit choice in the panel always wins,
     // and so does the old copy flag.
-    if (store.read(STORAGE.outputMode, '') === '' && outputMode.mode === 'draft' && globalKeysRuntime.enabled) {
+    if (store.read(STORAGE.outputMode, '') === ''
+      && outputMode.mode === 'draft'
+      && globalKeysRuntime.enabled
+      && canInjectIntoFocusedApp()) {
       outputMode.mode = 'focused'
     }
 
@@ -1119,7 +1137,17 @@ window.__ModuleLoader__.load({
       const response = await fetch(path, { method: 'POST', credentials: 'same-origin', cache: 'no-store' })
       let body = null
       try { body = await response.json() } catch { /* no body */ }
-      if (!response.ok) throw new Error(body?.error ?? `HTTP ${response.status}`)
+      if (!response.ok) {
+        // A host that predates these routes has no handler for the path, so the
+        // static fallback answers a bare 405 (POST) or 404 (GET). "HTTP 405"
+        // would blame the user for a version skew; name the real cause instead.
+        if (response.status === 404 || response.status === 405) {
+          globalKeysRuntime.hostTooOld = true
+          throw new Error('host-too-old')
+        }
+        throw new Error(body?.error ?? `HTTP ${response.status}`)
+      }
+      globalKeysRuntime.hostTooOld = false
       return body
     }
 
@@ -1332,11 +1360,14 @@ window.__ModuleLoader__.load({
       'globalKeys.on': '全域按鍵：已啟動',
       'globalKeys.starting': '全域按鍵：啟動中…',
       'globalKeys.error': '全域按鍵：錯誤',
-      'globalKeys.hint': '選「整個系統」時，錄音鍵在任何視窗都有效；插件只訂閱你綁定的鍵，其他按鍵一個都看不到，打字照常。',
+      'globalKeys.hint': '選「整個系統」時，錄音鍵在任何視窗都有效；插件只把你綁定的鍵送進 DSH，其他按鍵不會被記錄，打字照常。',
       'globalKeys.more': '全域按鍵的限制',
-      'globalKeys.limit': '限制：快捷鍵會吞掉你綁定的那個鍵（其他程式收不到），所以請綁 F 鍵；綁字母會令該字母在整個系統打不出來。macOS 要「輸入監控」權限，暫時未支援。',
+      'globalKeys.limit.win32': '限制：快捷鍵會吞掉你綁定的那個鍵（其他程式收不到），所以請綁 F 鍵；綁字母會令該字母在整個系統打不出來。',
+      'globalKeys.limit.darwin': 'macOS：小幫手要「輸入監控」權限（系統設定 › 隱私權與安全性 › 輸入監控，勾選 DeepSeek Harness）。它不會吞掉任何按鍵，按下與放開都收得到，所以遙控器那顆右 Ctrl 可以直接按住說話；只有你綁定的鍵會送進 DSH，其他按鍵留在小幫手內、不會被記錄。',
       'globalKeys.hotkeyHold': '這個模式用 Windows 系統快捷鍵：只訂閱你綁定的鍵，其他按鍵插件完全看不到。快捷鍵只有「按下」沒有放開，所以按一下開始、再按一下結束；但若你綁的是修飾鍵（例如遙控器那顆右 Ctrl），插件只會查詢那一顆鍵的狀態，仍然支援按住說話，也不會吞掉按鍵。',
-      'globalKeys.skipped': '以下鍵未能全域使用（既不是系統快捷鍵，也不是可查詢的修飾鍵），請改綁 F 鍵：{keys}',
+      'globalKeys.tap': 'macOS 這個模式用系統的輸入監控：按下與放開都收得到，所以按住說話可用，也不會吞掉別人的按鍵。',
+      'globalKeys.skipped': '以下鍵未能全域使用，請改綁 F 鍵或其他標準鍵：{keys}',
+      'globalKeys.hostTooOld': '這個 DSH 還在跑舊版插件（宿主未註冊全域按鍵路由），請重啟 DSH 後再選一次。',
       'remote.bind': '綁定',
       'remote.unbound': '未綁定',
       'remote.clear': '清除',
@@ -1602,11 +1633,14 @@ window.__ModuleLoader__.load({
       'globalKeys.on': 'Global keys: running',
       'globalKeys.starting': 'Global keys: starting…',
       'globalKeys.error': 'Global keys: error',
-      'globalKeys.hint': 'With “System-wide” the recording keys work in any window; the plugin subscribes only to the keys you bind, never sees any other key, and typing is unaffected.',
+      'globalKeys.hint': 'With “System-wide” the recording keys work in any window; the plugin sends only the keys you bind into DSH, records nothing else, and typing is unaffected.',
       'globalKeys.more': 'Global-key limits',
-      'globalKeys.limit': 'Limits: the hotkey swallows the key it binds (other programs never see it), so bind an F-key; binding a letter makes that letter unusable system-wide. macOS needs the Input Monitoring permission and is not supported yet.',
+      'globalKeys.limit.win32': 'Limits: the hotkey swallows the key it binds (other programs never see it), so bind an F-key; binding a letter makes that letter unusable system-wide.',
+      'globalKeys.limit.darwin': 'macOS: the helper needs the Input Monitoring permission (System Settings › Privacy & Security › Input Monitoring, tick DeepSeek Harness). Nothing is swallowed and both press and release arrive, so the remote’s lone right Ctrl can hold to talk; only the keys you bind are sent into DSH, everything else stays inside the helper and is never recorded.',
       'globalKeys.hotkeyHold': 'This mode uses Windows system hotkeys: only the keys you bind are subscribed, and the plugin never sees any other key. A hotkey reports press only, so it is press-once to start, press-again to stop; if you bind a lone modifier (the remote’s right Ctrl, for example) the plugin instead asks Windows about that one key, so holding still works there and the key is not swallowed.',
-      'globalKeys.skipped': 'These keys cannot be used globally (neither a system hotkey nor a watchable modifier); bind an F-key instead: {keys}',
+      'globalKeys.tap': 'On macOS this mode uses the system’s Input Monitoring: press and release both arrive, so push-to-talk works and no keystroke is swallowed.',
+      'globalKeys.skipped': 'These keys cannot be used globally; bind an F-key or another standard key instead: {keys}',
+      'globalKeys.hostTooOld': 'This DSH is still running an older plugin (the host has no global-key routes); restart DSH and choose “System-wide” again.',
       'remote.bind': 'Bind',
       'remote.unbound': 'Not bound',
       'remote.clear': 'Clear',
@@ -3948,6 +3982,16 @@ window.__ModuleLoader__.load({
       // Where the key is heard. "Only while DSH is focused" is the page's own
       // listener; "system-wide" is the host helper, so the scope shows the
       // helper's state and the reason whenever it is not running.
+      //
+      // The limits differ per platform (Windows swallows the bound key, macOS
+      // needs Input Monitoring), so pick the wording from the host's own
+      // platform once it has reported, and from the user agent before that.
+      let globalPlatform = globalState.platform
+      if (globalPlatform === null) {
+        try {
+          globalPlatform = /Mac/i.test(navigator.userAgent) ? 'darwin' : 'win32'
+        } catch { globalPlatform = 'win32' }
+      }
       let globalTone = 'warn'
       let globalText = say('globalKeys.starting')
       if (globalState.error) {
@@ -3985,7 +4029,8 @@ window.__ModuleLoader__.load({
             )
             : null,
           globalState.error
-            ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.error)
+            ? h('p', { className: 'stt-note', 'data-tone': 'error' },
+              globalState.hostTooOld ? say('globalKeys.hostTooOld') : globalState.error)
             : null,
           globalState.bindError
             ? h('p', { className: 'stt-note', 'data-tone': 'error' }, globalState.bindError)
@@ -3999,10 +4044,14 @@ window.__ModuleLoader__.load({
           h('details', { className: 'stt-details' },
             h('summary', {}, say('globalKeys.more')),
             h('div', { className: 'stt-details-body' },
-              h('p', { className: 'stt-note' }, say('globalKeys.limit')),
+              h('p', { className: 'stt-note' }, say(globalPlatform === 'darwin'
+                ? 'globalKeys.limit.darwin'
+                : 'globalKeys.limit.win32')),
               globalState.mode === 'hotkeys'
                 ? h('p', { className: 'stt-note' }, say('globalKeys.hotkeyHold'))
-                : null,
+                : globalState.mode === 'tap'
+                  ? h('p', { className: 'stt-note' }, say('globalKeys.tap'))
+                  : null,
             ),
           ),
         ),

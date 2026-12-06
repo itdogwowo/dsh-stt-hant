@@ -104,3 +104,46 @@ test('a hotkey notification names the same key the page would have seen', () => 
   assert.deepEqual(mapVirtualKey(0x20), { key: ' ', code: 'Space' })
   assert.equal(mapVirtualKey(0x00), null)
 })
+
+test('macOS: the remote’s right Ctrl keeps its side, from a Carbon key code', () => {
+  assert.deepEqual(mapRawKey({ vk: 0x3e, ctrl: true }, 'darwin'), { key: 'Control', code: 'ControlRight' })
+  assert.deepEqual(mapRawKey({ vk: 0x3b, ctrl: true }, 'darwin'), { key: 'Control', code: 'ControlLeft' })
+  assert.deepEqual(mapRawKey({ vk: 0x38, shift: true }, 'darwin'), { key: 'Shift', code: 'ShiftLeft' })
+  assert.deepEqual(mapRawKey({ vk: 0x3c, shift: true }, 'darwin'), { key: 'Shift', code: 'ShiftRight' })
+})
+
+test('macOS: function keys, letters and digits follow the browser’s naming', () => {
+  assert.deepEqual(mapRawKey({ vk: 0x64 }, 'darwin'), { key: 'F8', code: 'F8' })
+  assert.deepEqual(mapRawKey({ vk: 0x00 }, 'darwin'), { key: 'a', code: 'KeyA' })
+  assert.deepEqual(mapRawKey({ vk: 0x00, shift: true }, 'darwin'), { key: 'A', code: 'KeyA' })
+  assert.deepEqual(mapRawKey({ vk: 0x12 }, 'darwin'), { key: '1', code: 'Digit1' })
+  assert.deepEqual(mapRawKey({ vk: 0x12, shift: true }, 'darwin'), { key: '!', code: 'Digit1' })
+  assert.deepEqual(mapRawKey({ vk: 0x31 }, 'darwin'), { key: ' ', code: 'Space' })
+  assert.deepEqual(mapRawKey({ vk: 0x7e }, 'darwin'), { key: 'ArrowUp', code: 'ArrowUp' })
+})
+
+test('the two platforms do not share a numbering', () => {
+  // 0x65 is VK_NUMPAD5 on Windows and kVK_F9 on macOS.
+  assert.deepEqual(mapVirtualKey(0x65), { key: '5', code: 'Numpad5' })
+  assert.deepEqual(mapVirtualKey(0x65, 'darwin'), { key: 'F9', code: 'F9' })
+  // 0x3e is not a Windows hotkey at all, and KeyA is key code 0 on macOS.
+  assert.equal(mapVirtualKey(0x3e), null)
+  assert.deepEqual(mapVirtualKey(0x3e, 'darwin'), { key: 'Control', code: 'ControlRight' })
+  assert.deepEqual(mapVirtualKey(0x00, 'darwin'), { key: 'a', code: 'KeyA' })
+})
+
+test('macOS bindings become Carbon key codes, modifiers included', () => {
+  assert.equal(virtualKeyFor({ key: 'F9', code: 'F9' }, 'darwin'), 0x65)
+  assert.equal(virtualKeyFor({ key: 'a', code: 'KeyA' }, 'darwin'), 0x00)
+  assert.equal(virtualKeyFor({ key: 'Control', code: 'ControlRight' }, 'darwin'), 0x3e)
+  assert.equal(virtualKeyFor({ key: 'Shift', code: 'ShiftLeft' }, 'darwin'), 0x38)
+  assert.equal(virtualKeyFor({ key: 'F9' }, 'darwin'), 0x65, 'a binding stored without a code still resolves')
+  assert.equal(virtualKeyFor({ code: 'NotAKey' }, 'darwin'), null)
+  // Nothing is polled on macOS: the tap reports both edges for every key.
+  assert.equal(pollVirtualKeyFor({ key: 'Control', code: 'ControlRight' }, 'darwin'), null)
+})
+
+test('macOS: an unknown Carbon key code is reported as unknown', () => {
+  assert.equal(mapRawKey({ vk: 0xff }, 'darwin'), null)
+  assert.equal(mapVirtualKey(-1, 'darwin'), null)
+})

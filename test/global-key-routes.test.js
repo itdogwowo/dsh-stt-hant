@@ -58,7 +58,7 @@ const parse = (response) => JSON.parse(String(response.body))
 test('the key routes expose status, start and stop', async () => {
   const { scope, routes } = createScope()
   const { keys, calls } = createKeys()
-  registerGlobalKeyRoutes(scope, keys, () => {})
+  registerGlobalKeyRoutes(scope, keys, () => {}, { platform: 'win32' })
   const byPath = new Map(routes.map((route) => [route.path, route]))
   assert.deepEqual([...byPath.keys()].sort(), [
     '/stt-hant/keys/bind',
@@ -84,7 +84,7 @@ test('the key routes expose status, start and stop', async () => {
 test('the key routes refuse the wrong methods', async () => {
   const { scope, routes } = createScope()
   const { keys, calls } = createKeys()
-  registerGlobalKeyRoutes(scope, keys, () => {})
+  registerGlobalKeyRoutes(scope, keys, () => {}, { platform: 'win32' })
   const byPath = new Map(routes.map((route) => [route.path, route]))
 
   const put = await call(byPath.get('/stt-hant/keys/status'), { method: 'PUT' })
@@ -107,7 +107,7 @@ test('the panel’s bindings become hotkeys, and a lone modifier is watched inst
       return keys.status()
     },
   })
-  registerGlobalKeyRoutes(scope, keys, () => {})
+  registerGlobalKeyRoutes(scope, keys, () => {}, { platform: 'win32' })
   const route = routes.find((candidate) => candidate.path === '/stt-hant/keys/bind')
   const response = await call(route, {
     method: 'POST',
@@ -131,13 +131,48 @@ test('the panel’s bindings become hotkeys, and a lone modifier is watched inst
   ])
 })
 
+test('on macOS the same binding becomes a Carbon key code, and a modifier is ordinary', async () => {
+  const { scope, routes } = createScope()
+  const bound = []
+  const { keys } = createKeys({
+    bind: (entries) => {
+      bound.push(entries)
+      return keys.status()
+    },
+  })
+  registerGlobalKeyRoutes(scope, keys, () => {}, { platform: 'darwin' })
+  const route = routes.find((candidate) => candidate.path === '/stt-hant/keys/bind')
+  const response = await call(route, {
+    method: 'POST',
+    body: {
+      keys: [
+        { slot: 'toggle', key: 'F9', code: 'F9' },
+        { slot: 'stop', key: 'Control', code: 'ControlRight' },
+      ],
+    },
+  })
+  assert.equal(response.code, 200)
+  const payload = parse(response)
+  // A listen-only tap reports press *and* release for a modifier, so the right
+  // Ctrl is registered like any other key instead of being polled.
+  assert.deepEqual(payload.registered, [
+    { id: 'toggle', vk: 0x65 },
+    { id: 'stop', vk: 0x3e },
+  ])
+  assert.deepEqual(payload.skipped, [], 'nothing is dropped on macOS')
+  assert.deepEqual(bound[0], [
+    { id: 'toggle', vk: 0x65 },
+    { id: 'stop', vk: 0x3e },
+  ])
+})
+
 test('a helper that cannot start answers 502 with the reason', async () => {
   const { scope, routes } = createScope()
   const { keys } = createKeys({
     start: async () => { throw new Error('全域按鍵小幫手編譯失敗：被端點防護攔截') },
   })
   const warnings = []
-  registerGlobalKeyRoutes(scope, keys, (line) => warnings.push(line))
+  registerGlobalKeyRoutes(scope, keys, (line) => warnings.push(line), { platform: 'win32' })
   const start = routes.find((route) => route.path === '/stt-hant/keys/start')
   const failed = await call(start, { method: 'POST' })
   assert.equal(failed.code, 502)
@@ -149,7 +184,7 @@ test('a helper that cannot start answers 502 with the reason', async () => {
 test('the event stream pushes the current status on connect', async () => {
   const { scope, routes } = createScope()
   const { keys, listeners } = createKeys()
-  registerGlobalKeyRoutes(scope, keys, () => {})
+  registerGlobalKeyRoutes(scope, keys, () => {}, { platform: 'win32' })
   const events = routes.find((route) => route.path === '/stt-hant/keys/events')
   const frames = []
   const response = new EventEmitter()
