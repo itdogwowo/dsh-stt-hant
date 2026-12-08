@@ -18,6 +18,12 @@ Bluetooth remote.
 - Conversion is its own setting: on/off, `s2hk`/`s2twp`/`s2tw`/`s2t`,
   and a glossary, editable live in the console's “Traditional output” card
   (persisted in `~/.dsh/cache/dsh-stt-hant/convert.json`).
+- Punctuation: the recognizer punctuates as it speaks, so one dictation often
+  arrives as several fragments (“…才。 好用。”). Before the text is inserted or
+  pasted, **every** `。` (and `．`) is removed together with the space around
+  it, so the fragments join into one run; other marks are only trimmed at the
+  end and de-duplicated. ASCII `.` is trimmed only in a trailing position —
+  decimals, domains and English keep theirs.
 - Recording keys work in two modes: in-window (the page listens to `keydown`, so
   DSH must have focus) and **global**: the panel hands its bindings to the host,
   which asks a small native helper to watch exactly those keys.
@@ -88,7 +94,10 @@ and it works in three situations without any remote at all:
    dictating from, so while the key is system-wide the text is pasted into
    whatever you are using (any field inside DSH included) and the draft is not
    offered; set the scope back to “Only while DSH is focused” and the stored
-   draft returns. A “stop while recording” key bound by an earlier release
+   draft returns. macOS pastes through `native/textin.swift` and needs the
+   one-time **Accessibility** grant (System Settings › Privacy & Security ›
+   Accessibility, tick DeepSeek Harness) before its first paste; the card says
+   so where the destination is chosen. A “stop while recording” key bound by an earlier release
    keeps working and is listed, folded, under *About these keys*.
    **Each microphone keeps its own recording key**: the “Remote microphone
    (ATVV)” card in the same tab has its own row for the remote's microphone. A
@@ -294,6 +303,8 @@ node --check client.js
 | `native/global-key.cs` | Windows global recording-key helper (RegisterHotKey + modifier polling) |
 | `native/atvv-capture.swift` | macOS ATVV capture helper (CoreBluetooth) |
 | `native/atvv-capture.cs` | Windows ATVV capture helper (WinRT GATT) |
+| `native/textin.swift` | macOS text injection helper (CGEventPost Cmd+V, pasteboard snapshot/restore) |
+| `native/textin.cs` | Windows text injection helper (SendInput Ctrl+V, clipboard backup/restore) |
 | `lib/native-bridge.js` | Host-side helper lifecycle: compile per platform, spawn, JSON lines, WAV spool |
 | `test/` | `node --test` suites (host conversion/provider + client smoke) |
 | `docs/DETAIL.md` | Usage, variant table, remote limits, boundaries |

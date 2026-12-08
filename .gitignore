@@ -17,3 +17,6 @@ native/atvv-capture.exe.old
 native/atvv-capture.exe
 native/textin.exe
 native/global-key.exe
+
+# Scratch harness for hand-testing the macOS text-injection helper.
+.tmp-inject-test/

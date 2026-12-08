@@ -643,3 +643,56 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
    貼上是貼到空處；這時改插回對話框草稿。
 4. **面板的承諾要與行為一致。** 提示只寫「錄音鍵在任何視窗都有效」，使用者會讀成
    整個功能有效；文字去哪裡要寫在同一段話裡。
+
+## 2026-12-08（晚）：macOS 的全域貼上——做得到，但驗證極容易講大話
+
+**結論**：macOS 從頭到尾都可以跟 Windows 一樣「講完嘢貼到你正在用的視窗」。
+`native/textin.swift` 用 `NSPasteboard` 快照 → `CGEventPost` 送 Cmd+V → 還原，
+權限是**輔助使用**（Accessibility）。
+
+**權限認人，唔係認路徑**
+
+- 由 DSH 的子程序問 `AXIsProcessTrusted()`、`CGPreflightPostEventAccess()`，
+  喺這台機都回 `true`——macOS 認的是 responsible process，即 **DeepSeek Harness**，
+  唔係快取槽裡那支執行檔。
+- 所以 2026-12-06「TCC 對未簽名執行檔按路徑認人」那條，**唔適用於永遠由 DSH
+  開出來的小幫手**：內容尋址快取每次編譯都換路徑，授權仍然在。獨立跑的執行檔
+  才會逐次授權。
+- 唔好自己叫 `AXIsProcessTrustedWithOptions` 彈框：權限對話框會掛住個進程，
+  而且每次失敗都彈一次。寫清楚要開邊一格就夠（授予後唔使重啟 DSH）。
+
+**三個令測試講大話的陷阱**
+
+1. **無選單的視窗收不到 Cmd+V。** 第一次用一個只有 `NSTextView` 的接收視窗做
+   端到端測試：helper 回 `ok:true`、剪貼簿還原成功、時間數字靚，但視窗一個字都
+   冇。原因係 Cmd+V 由 **Edit 選單的 key equivalent** 處理，`NSTextView` 自己
+   唔會收——看起來完全像「合成事件冇送到」，其實係目標程式唔認這個 chord。
+   測試工具要好似真程式咁裝一個選單（`Paste`，`keyEquivalent: "v"`）。真程式
+   九成都有 Edit 選單，所以呢個只係測試假象，但足以令人去查錯方向。
+2. **安全輸入會靜默吞鍵。** 前景程式開咗 secure input（密碼欄、部分終端）時，
+   `CGEventPost` 照樣「成功」，字就冇到。要在 helper 用
+   `IsSecureEventInputEnabled()` 先判斷，並直接講明係安全輸入，唔好報「已貼上」。
+3. **修飾鍵可能仲按住。** 遙控器粒語音鍵就係右 Ctrl，錄音鍵亦可能是修飾鍵；
+   Ctrl 仲按住時送 Cmd+V，部分程式會讀成 Ctrl+Cmd+V。helper 會先等最多 400 ms
+   （`CGEventSource.flagsState(.combinedSessionState)` 睇實際按住邊幾粒）才貼。
+
+**順手記低**
+
+- 剪貼簿還原要識退讓：貼上同還原之間如果 `changeCount` 變了，代表使用者自己
+  複製了新東西——**唔好還原**，否則會覆蓋佢啱啱複製嘅內容；照樣回
+  `clipboardRestored:false`，令面板講真話。
+- 逐字模式（`--mode type`）用 `keyboardSetUnicodeString` 一次送一小段；每段
+  唔好切開 surrogate pair，亦唔好一次過送整句（有編輯器會截斷）。
+- `swiftc` 的 module cache 一定要釘在快取槽（`-module-cache-path`），否則沙盒
+  寫唔到 `/var/folders/...`，編譯直接失敗——同 `native/global-key.swift` 一樣。
+- `--clipboard-test` 唔會打字，只做備份／寫入／讀回／還原，適合在任何機器上
+  先驗一次「剪貼簿這半」；`--permission` 只讀三個旗標。兩個都可以照跑。
+
+**規則**
+
+1. **「helper 回 ok」不等於「目標收到字」。** 驗證要喺目標程式讀返段文字，
+   唔係睇 JSON。
+2. **權限訊息寫到可以照做**：系統設定 › 隱私權與安全性 › 輔助使用，勾
+   DeepSeek Harness；授予後再貼一次即得，唔使重啟。
+3. **一個平台有的功能，另一個平台唔可以只寫「未實作」而唔講原因**——但反過來，
+   做得到就唔應該再留低「只有 Windows」這種句子，文案同程式要一齊改。

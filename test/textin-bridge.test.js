@@ -59,24 +59,65 @@ test('parseHelperOutput takes the last JSON line and ignores noise', () => {
   assert.equal(parseHelperOutput(''), null)
 })
 
-test('platform support is explicit: Windows now, macOS later, Linux never', () => {
+test('platform support is explicit: Windows and macOS, Linux never', () => {
   assert.equal(textinSupportFor('win32'), 'supported')
-  assert.equal(textinSupportFor('darwin'), 'planned')
+  assert.equal(textinSupportFor('darwin'), 'supported')
   assert.equal(textinSupportFor('linux'), 'unsupported')
 })
 
-test('the helper is provisioned from the source next to the module', async () => {
-  const source = new URL('../native/textin.cs', import.meta.url)
-  const info = readFileSync(source, 'utf8')
-  assert.match(info, /SendInput/)
-  assert.match(info, /KEYEVENTF_UNICODE/)
-  await assert.rejects(
-    () => provisionTextinHelper({ platform: 'darwin', sourcePath: null, cacheDir: freshWork() }),
-    /輔助使用/,
-  )
+test('each platform ships the helper source it compiles', async () => {
+  const windows = readFileSync(new URL('../native/textin.cs', import.meta.url), 'utf8')
+  assert.match(windows, /SendInput/)
+  assert.match(windows, /KEYEVENTF_UNICODE/)
+  const mac = readFileSync(new URL('../native/textin.swift', import.meta.url), 'utf8')
+  assert.match(mac, /CGEventPost|\bdown\.post\(tap:/)
+  assert.match(mac, /NSPasteboard/)
+  assert.match(mac, /AXIsProcessTrusted/)
   await assert.rejects(
     () => provisionTextinHelper({ platform: 'linux', sourcePath: null, cacheDir: freshWork() }),
     /不支援的平台/,
+  )
+})
+
+test('macOS compiles the Swift helper with the module cache inside its slot', async () => {
+  const work = freshWork()
+  const sourcePath = join(work, 'textin.swift')
+  writeFileSync(sourcePath, '// fake swift source', 'utf8')
+  const calls = []
+  const execFile = (file, args, options, callback) => {
+    calls.push({ file, args, options })
+    // swiftc writes the -o path; the provisioning code renames it into place.
+    writeFileSync(args[args.indexOf('-o') + 1], '#!/bin/sh\n', 'utf8')
+    callback(null, '', '')
+  }
+  const path = await provisionTextinHelper({
+    platform: 'darwin',
+    sourcePath,
+    cacheDir: join(work, 'cache'),
+    execFile,
+    clock: () => 7,
+    swiftcPath: '/usr/bin/swiftc',
+  })
+  assert.match(path, /textin$/)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].file, '/usr/bin/swiftc')
+  const moduleCache = calls[0].args[calls[0].args.indexOf('-module-cache-path') + 1]
+  assert.ok(moduleCache.startsWith(join(work, 'cache')), 'the module cache stays inside the slot')
+  assert.ok(calls[0].args.includes(sourcePath), 'compiles the shipped source')
+})
+
+test('a Swift compile failure names the toolchain and the override', async () => {
+  const work = freshWork()
+  const sourcePath = join(work, 'textin.swift')
+  writeFileSync(sourcePath, '// fake swift source', 'utf8')
+  const execFile = (file, args, options, callback) => {
+    callback(new Error('swiftc failed'), '', "textin.swift:1:1: error: cannot find 'NSPasteboard' in scope")
+  }
+  await assert.rejects(
+    () => provisionTextinHelper({
+      platform: 'darwin', sourcePath, cacheDir: join(work, 'cache'), execFile, clock: () => 7, swiftcPath: '/usr/bin/swiftc',
+    }),
+    /文字注入小幫手編譯失敗.*NSPasteboard.*DSH_STT_HANT_TEXTIN/s,
   )
 })
 
@@ -121,6 +162,70 @@ test('inject writes the text as UTF-8, runs the helper once, and cleans up', asy
   const textFile = calls[0].args[1]
   assert.throws(() => readFileSync(textFile), 'the inbox file is removed after the run')
   assert.equal(bridge.status().last.ok, true)
+})
+
+test('macOS injections go through the same helper contract', async () => {
+  const work = freshWork()
+  const { spawn, calls } = makeSpawn(() => ({ stdout: `${OK_ANSWER}\n`, code: 0 }))
+  const bridge = createTextinBridge({
+    platform: 'darwin', cacheDir: work, provision: async () => '/fake/textin', spawn, clock: () => 1,
+  })
+  const result = await bridge.inject('廣東話測試', { mode: 'auto' })
+  assert.equal(result.ok, true)
+  assert.equal(result.method, 'paste')
+  assert.equal(result.chars, 5)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].helper, '/fake/textin')
+  assert.equal(calls[0].text, '廣東話測試')
+})
+
+test('warming compiles once, in the background, before the first paste', async () => {
+  const work = freshWork()
+  let compiles = 0
+  const { spawn, calls } = makeSpawn(() => ({ stdout: `${OK_ANSWER}\n`, code: 0 }))
+  const bridge = createTextinBridge({
+    platform: 'darwin',
+    cacheDir: work,
+    provision: async () => { compiles += 1; await new Promise((resolve) => setTimeout(resolve, 5)); return '/fake/textin' },
+    spawn,
+    clock: () => 1,
+  })
+  assert.equal(bridge.status().provisioning, false, 'idle before the warm starts')
+  const warming = bridge.warm()
+  const first = await bridge.inject('你好')
+  const helper = await warming
+  assert.equal(helper, '/fake/textin')
+  assert.equal(compiles, 1, 'the inject reuses the compile in flight instead of starting a second one')
+  assert.equal(first.ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(bridge.status().helper, '/fake/textin')
+  assert.equal(bridge.status().provisioning, false)
+})
+
+test('a warm failure is reported in status and never thrown at startup', async () => {
+  const work = freshWork()
+  const bridge = createTextinBridge({
+    platform: 'darwin',
+    cacheDir: work,
+    provision: async () => { throw new Error('找不到 swiftc：先裝 Command Line Tools') },
+    spawn: makeSpawn(() => ({ stdout: `${OK_ANSWER}\n`, code: 0 })).spawn,
+    clock: () => 1,
+  })
+  assert.equal(await bridge.warm(), null, 'warming never rejects')
+  assert.match(bridge.status().error, /找不到 swiftc/)
+  await assert.rejects(() => bridge.inject('測試'), /找不到 swiftc/, 'the same reason comes back on use')
+})
+
+test('an unsupported platform is never warmed', async () => {
+  const bridge = createTextinBridge({
+    platform: 'linux',
+    cacheDir: freshWork(),
+    provision: async () => { throw new Error('should not run') },
+    spawn: () => { throw new Error('should not spawn') },
+    clock: () => 1,
+  })
+  assert.equal(await bridge.warm(), null)
+  assert.equal(bridge.status().helper, null)
 })
 
 test('a helper that reports failure rejects with its detail', async () => {

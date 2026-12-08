@@ -21,7 +21,7 @@ import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
 import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.24.0'
+export const HOST_VERSION = '0.26.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -991,12 +991,15 @@ export function apply(ctx, config) {
 
     // Text injection: one short-lived native helper per utterance, so a finished
     // transcript can land in the window the user is actually looking at.
-    // Windows only for now; macOS needs the Accessibility permission and is
-    // deliberately left unimplemented (the route answers with a clear error).
+    // Windows compiles its helper in a second, so it stays lazy. macOS's swiftc
+    // takes tens of seconds on a cold module cache, and a paste that waited for
+    // it would land in whatever window is focused by then — so warm it in the
+    // background at startup and let the status say it is happening.
     const textin = createTextinBridge({
       cacheDir,
       log: (line) => warn(`[dsh-stt-hant] ${line}`),
     })
+    if (process.platform === 'darwin') void textin.warm()
     scope.effect(() => () => { textin.dispose() }, 'dsh-stt-hant: text injection helper')
     try {
       registerInjectRoutes(scope, textin, warn)

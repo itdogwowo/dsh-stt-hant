@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.24.0'
+    const PLUGIN_VERSION = '0.26.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     /**
@@ -843,11 +843,11 @@ window.__ModuleLoader__.load({
      *
      * `focused` pastes into whatever control has the focus, through the host's
      * native helper; `draft` inserts through the composer; `clipboard` copies.
-     * Every destination can be unavailable — the helper is Windows-only, and a
-     * DSH page without a conversation has no composer — so the fallbacks below
-     * keep a finished transcript from disappearing. The previous version copied
-     * it to the clipboard without a word, which reads exactly like "the key did
-     * nothing".
+     * Every destination can be unavailable — the helper may not exist on this
+     * platform (or lack the macOS grant), and a DSH page without a conversation
+     * has no composer — so the fallbacks below keep a finished transcript from
+     * disappearing. The previous version copied it to the clipboard without a
+     * word, which reads exactly like "the key did nothing".
      * @param {string} text - the converted transcript.
      * @returns {Promise<'draft'|'focused'|'clipboard'>} where the text really went.
      */
@@ -992,15 +992,23 @@ window.__ModuleLoader__.load({
      * Traditional Chinese with the current (panel-editable) settings.
      */
     /**
-     * Trim dictation noise: trailing periods/comma/space, repeated sentence
-     * stops, and runs of spaces. Fragmented recordings otherwise leave a trail
-     * of `。 ` between inserts.
+     * Trim dictation noise: every full stop, trailing punctuation and space,
+     * repeated sentence stops, and runs of spaces.
+     *
+     * The recogniser punctuates as it goes, and one dictation often arrives as
+     * several fragments ("…複雜很多才。 好用。"), so a stop in the middle is the
+     * common case, not an edge case: those `。` travel with the text into the
+     * field that receives it. Both the stop and the space the recogniser left
+     * around it go, so the clauses are joined instead of double-spaced. ASCII
+     * "." is only trimmed in a trailing position — decimals, domains and
+     * English text would not survive removing it everywhere.
      */
     function cleanTranscript(text) {
       if (typeof text !== 'string') return ''
       return text
         .replace(/^[\s\u3000]+/u, '')
         .replace(/[\s\u3000]+$/u, '')
+        .replace(/[\s\u3000]*[。．][\s\u3000]*/gu, '')
         .replace(/[\s\u3000]*[。．.！!？?；;、,，…]+[\s\u3000]*$/u, '')
         .replace(/([。！？!?])[。！？!?]+/gu, '$1')
         .replace(/[ \t]+/gu, ' ')
@@ -1372,12 +1380,15 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Whether text can be injected into the focused app at all. That helper is
-     * Windows-only for now (`native/textin.exe`), so on macOS the automatic move
-     * below would point the default at a mode that cannot work yet.
+     * Whether text can be injected into the focused app at all. The helper is
+     * compiled from `native/textin.cs` on Windows and `native/textin.swift` on
+     * macOS; elsewhere the automatic destination stays on the draft, because
+     * pointing it at a paste that cannot exist would promise text that never
+     * arrives. macOS still needs the Accessibility grant, but that is reported
+     * by the helper with the exact pane to open — not by hiding the choice.
      */
     function canInjectIntoFocusedApp() {
-      try { return /Windows/i.test(navigator.userAgent) } catch { return false }
+      try { return /Windows|Macintosh|Mac OS X/i.test(navigator.userAgent) } catch { return false }
     }
 
     /**
@@ -1758,7 +1769,7 @@ window.__ModuleLoader__.load({
       'output.hint.focused': '貼到你當時正在用的視窗（DSH 裡的任何欄位、記事本、瀏覽器都行），不用先切回 DSH；視窗要有焦點。',
       'output.hint.clipboard': '只複製，不插入也不貼上。',
       'output.scopeDraft': '「整個系統」時，文字貼到你當時正在用的視窗，所以沒有「插入 DSH 草稿」；要它回到草稿，把「監聽範圍」改回「只在 DSH 視窗」。',
-      'output.globalDraftHint': '「貼到前景視窗」的小幫手目前只有 Windows 版：macOS 開「整個系統」時，文字仍然只會進 DSH 草稿。',
+      'output.macPermission': 'macOS 第一次貼到前景視窗時，要給「輔助使用」權限：系統設定 › 隱私權與安全性 › 輔助使用，勾選 DeepSeek Harness；授予後再貼一次就會成功，不必重啟。',
 
       // 設備: the input priority, then the system microphone with its keys and
       // the optional remote microphone.
@@ -2096,7 +2107,7 @@ window.__ModuleLoader__.load({
       'output.hint.focused': 'Types into whatever you are using at that moment — any field inside DSH, an editor, a browser — so there is nothing to switch back to; that window needs the focus.',
       'output.hint.clipboard': 'Only copies; it neither inserts nor pastes.',
       'output.scopeDraft': 'With “System-wide” the text is pasted into the window you are using, so “insert into the DSH draft” is not offered; to fill the draft again, set the listening scope back to “Only while DSH is focused”.',
-      'output.globalDraftHint': 'The paste helper exists on Windows only for now, so on macOS a system-wide key still delivers the text into the DSH draft.',
+      'output.macPermission': 'On macOS the first paste needs the Accessibility permission: System Settings › Privacy & Security › Accessibility, tick DeepSeek Harness; the next paste works after that, with no restart.',
 
       // Devices: the input priority, then the system microphone with its keys
       // and the optional remote microphone.
@@ -4485,10 +4496,20 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      // Which platform's wording to use: the host's own report first, the user
+      // agent before it has answered. The output card needs it (macOS requires
+      // an Accessibility grant before the first paste) and so does the scope row.
+      let globalPlatform = globalState.platform
+      if (globalPlatform === null) {
+        try {
+          globalPlatform = /Mac/i.test(navigator.userAgent) ? 'darwin' : 'win32'
+        } catch { globalPlatform = 'win32' }
+      }
+
       // System-wide keys own the destination: the text has to follow the user to
       // the window they are working in, so "insert into the DSH draft" is not a
-      // choice there (see applyScopeToDestination). Where the paste helper is
-      // missing the draft stays, and the warning below says what that costs.
+      // choice there (see applyScopeToDestination). Where no paste helper exists
+      // for the platform the draft stays, and the note below says what that costs.
       const draftDestination = !(globalState.enabled && canInjectIntoFocusedApp())
       const outputDestinations = draftDestination
         ? OUTPUT_MODES
@@ -4511,10 +4532,11 @@ window.__ModuleLoader__.load({
             h('p', { className: 'stt-note' }, say(`output.hint.${outputState.mode}`)),
             // Why the draft is missing from the list, and how to get it back.
             draftDestination ? null : h('p', { className: 'stt-note' }, say('output.scopeDraft')),
-            // macOS has no paste helper yet, so a system-wide key still fills the
-            // draft: say so instead of promising text that cannot arrive.
-            globalState.enabled && outputState.mode === 'draft'
-              ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('output.globalDraftHint'))
+            // macOS hands out synthetic key events per application, so the first
+            // paste needs one grant. Say it where the destination is picked,
+            // not only after a paste has already failed.
+            globalPlatform === 'darwin' && outputState.mode === 'focused'
+              ? h('p', { className: 'stt-note' }, say('output.macPermission'))
               : null,
           ),
         ),
@@ -4586,13 +4608,7 @@ window.__ModuleLoader__.load({
       //
       // The limits differ per platform (Windows swallows the bound key, macOS
       // needs Input Monitoring), so pick the wording from the host's own
-      // platform once it has reported, and from the user agent before that.
-      let globalPlatform = globalState.platform
-      if (globalPlatform === null) {
-        try {
-          globalPlatform = /Mac/i.test(navigator.userAgent) ? 'darwin' : 'win32'
-        } catch { globalPlatform = 'win32' }
-      }
+      // platform once it has reported — resolved above, before the output card.
       let globalTone = 'warn'
       let globalText = say('globalKeys.starting')
       if (globalState.error) {

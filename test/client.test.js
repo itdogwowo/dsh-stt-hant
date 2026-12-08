@@ -1596,11 +1596,15 @@ test('with global keys on, an untouched output setting points at the focused win
   assert.equal(outputSelect.props.value, 'focused', 'text follows the user to the focused window')
 })
 
-test('on macOS an untouched output setting stays on the draft, which injection cannot serve yet', async () => {
-  // `native/textin.exe` is Windows-only, so pointing macOS at "focused window"
-  // would promise text that can never arrive.
+test('on macOS the system-wide key also moves the text to the focused window', async () => {
+  // `native/textin.swift` gives macOS the same contract as the Windows helper,
+  // so the destination follows the scope there too — and the card names the one
+  // extra permission macOS asks for instead of hiding the choice.
   const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
-  const storage = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }
+  const storage = {
+    'dsh-stt-hant.remote.start': JSON.stringify([key]),
+    'dsh-stt-hant.global.keys': '1',
+  }
   const elements = []
   const speech = createSpeech()
   const { plugin } = loadSandbox({
@@ -1609,7 +1613,10 @@ test('on macOS an untouched output setting stays on the draft, which injection c
     reactRecords: elements,
     reactEffects: true,
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
-    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, running: true, recent: [], seq: 0 }) }),
+    fetchImpl: async () => ({
+      ok: true, status: 200,
+      json: async () => ({ ok: true, platform: 'darwin', running: true, mode: 'tap', recent: [], seq: 0 }),
+    }),
   })
   const { ctx, state } = createContext(speech)
   ctx.inject = (deps, callback) => {
@@ -1618,13 +1625,18 @@ test('on macOS an untouched output setting stays on the draft, which injection c
     return callback({ effect: ctx.effect })
   }
   plugin.apply(ctx)
+  await settle()
   const panel = state.slots.find((row) => row.entry?.name === 'main')
   panel.component({ t: (name) => name })
+  const zh = state.dictionaries['stt-hant'].zh
   const outputSelect = elements.find(
     (element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode',
   )
   assert.ok(outputSelect, 'the output choice is rendered')
-  assert.equal(outputSelect.props.value, 'draft', 'the macOS default does not promise a working injection')
+  assert.equal(outputSelect.props.value, 'focused', 'macOS follows the user to the focused window too')
+  assert.ok(hasText(elements, zh, 'output.focused'), 'the focused-window destination is offered')
+  assert.ok(!hasText(elements, zh, 'output.draft'), 'the draft is not offered while the key is system-wide')
+  assert.ok(hasText(elements, zh, 'output.macPermission'), 'the Accessibility grant is named where it is needed')
 })
 
 test('a stored draft follows the listening scope: system-wide moves it to the focused window', async () => {
@@ -2021,7 +2033,8 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
   const dictate = async (storage, options = {}) => {
     const delivered = { draft: [], focused: [], clipboard: [] }
     const speech = createSpeech()
-    speech.transcribe = async () => ({ ok: true, value: { text: '你好。', audioSeconds: 1, inferenceSeconds: 0 } })
+    const recognised = options.text ?? '你好。'
+    speech.transcribe = async () => ({ ok: true, value: { text: recognised, audioSeconds: 1, inferenceSeconds: 0 } })
     const { plugin, listeners } = loadSandbox({
       storage,
       speech,
@@ -2034,7 +2047,7 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
       fetchImpl: async (path, init = {}) => {
         const url = String(path)
         const body = url.includes('/stt-hant/convert')
-          ? { text: '你好。' }
+          ? { text: recognised }
           : url.includes('/stt-hant/inject')
             ? (delivered.focused.push(JSON.parse(String(init.body)).text), { ok: true })
             : {}
@@ -2071,6 +2084,15 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
   assert.deepEqual(
     await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'draft' }),
     { draft: ['你好'], focused: [], clipboard: [] },
+  )
+  // The recogniser punctuates as it goes: a stop in the middle of one dictation
+  // is the normal case, and it must not travel into the field. The space the
+  // recogniser left around each stop goes with it, so clauses are joined.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'draft' }, {
+      text: '要寫得複雜很多才。 好用。 不過你判斷一下。',
+    }),
+    { draft: ['要寫得複雜很多才好用不過你判斷一下'], focused: [], clipboard: [] },
   )
   assert.deepEqual(
     await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'focused' }),
