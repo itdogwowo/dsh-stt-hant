@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.20.0'
+    const PLUGIN_VERSION = '0.24.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     /**
@@ -32,6 +32,12 @@ window.__ModuleLoader__.load({
      * "copy instead of inserting" flag, which asked one question twice.
      */
     const OUTPUT_MODES = ['draft', 'focused', 'clipboard']
+    /**
+     * Input types that do not take typed text: a paste into one of them lands
+     * nowhere, which is how "the key worked but nothing appeared" happens when
+     * the focus sits on a button.
+     */
+    const NON_TEXT_INPUTS = ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']
     /**
      * The recognizers this plugin ships. They share one local model and differ
      * only in the Traditional conversion step, so the "Traditional output"
@@ -105,6 +111,287 @@ window.__ModuleLoader__.load({
           if (value === undefined || value === null || value === '') window.localStorage.removeItem(key)
           else window.localStorage.setItem(key, value)
         } catch { /* private mode: keep the in-memory value only */ }
+      },
+    }
+
+    // ── remote key probe: the console's 按鍵測試 area ──
+    // Which of the remote's buttons the plugin can actually see is not something
+    // to guess at. Three independent sources feed this probe, and a button that
+    // shows up in none of them is beyond what the current capture paths reach:
+    //   page   the browser's own keydown/keyup — what DSH itself receives;
+    //   host    the global helper's stream — only the keys it was asked to watch;
+    //   remote  the remote's HID reports over ATVV (the macOS helper today).
+    // Recording keys are suspended while it runs, so pressing the voice button
+    // tests the button instead of starting a recording.
+    const PROBE_LIMIT = 40
+    /**
+     * The buttons the guided check walks through: the remote's own set, in the
+     * order printed on the device. A button that never produces an event cannot
+     * report itself, so the only way to record "this one is missing" is to ask
+     * for it by name and wait — which is what the check does.
+     */
+    const REMOTE_BUTTONS = [
+      'voice', 'ok', 'up', 'down', 'left', 'right',
+      'home', 'menu', 'back', 'tv', 'power', 'volumeUp', 'volumeDown',
+    ]
+    /**
+     * Keys Windows never hands to an application. The key test asks the global
+     * helper to watch these while it is open: if the OS still reports their
+     * state, the button can become a recording key through the watched-key path
+     * even though no page ever sees a `keydown` for it.
+     */
+    const PROBE_WATCH_CANDIDATES = [
+      'AudioVolumeUp', 'AudioVolumeDown', 'AudioVolumeMute',
+      'BrowserBack', 'BrowserForward', 'MediaPlayPause',
+    ]
+    /** How long one button gets before it is recorded as missing. */
+    const CHECK_TIMEOUT_MS = 6_000
+    const keyProbe = {
+      active: false,
+      entries: [], // newest first
+      keys: [], // one row per distinct key, newest first
+      listeners: new Set(),
+      nextId: 1,
+      classifying: new Set(),
+      remoteSeen: 0,
+      check: { running: false, index: 0, results: [], timer: 0, graceUntil: 0, strikes: 0 },
+      snapshot() {
+        return {
+          active: this.active,
+          entries: this.entries.slice(),
+          keys: this.keys.map((row) => ({ ...row })),
+          check: {
+            running: this.check.running,
+            index: this.check.index,
+            total: REMOTE_BUTTONS.length,
+            button: this.check.running ? REMOTE_BUTTONS[this.check.index] ?? null : null,
+            retry: this.check.running && this.check.strikes > 0,
+            results: this.check.results.map((row) => ({ ...row })),
+          },
+        }
+      },
+      notify() {
+        for (const listener of [...this.listeners]) {
+          try { listener() } catch { /* a component listener must not break the reader */ }
+        }
+      },
+      subscribe(listener) {
+        this.listeners.add(listener)
+        return () => { this.listeners.delete(listener) }
+      },
+      setActive(next) {
+        const active = next === true
+        if (active === this.active) return
+        this.active = active
+        // Leaving the area abandons a half-done check instead of letting it
+        // time out in the background.
+        if (!active) this.stopCheck()
+        this.notify()
+      },
+      clear() {
+        this.entries = []
+        this.keys = []
+        this.notify()
+      },
+      /** One event from any source, plus the per-key roll-up behind it. */
+      record(source, event) {
+        if (!this.active) return
+        this.entries = [{
+          id: this.nextId++,
+          source,
+          at: new Date().toLocaleTimeString(),
+          down: event.down === true,
+          label: event.label ?? '',
+          detail: event.detail ?? '',
+        }, ...this.entries].slice(0, PROBE_LIMIT)
+        if (typeof event.key === 'string' && event.key !== '') this.rollUp(source, event)
+        // While a check is running every event is also written to the log: if a
+        // button "does not respond", the record has to show whether nothing
+        // arrived at all or something arrived and was not credited.
+        if (this.check.running) this.persistEvent(source, event)
+        // A guided check is asking for one button right now; the first event to
+        // arrive is that button's answer.
+        if (this.check.running && event.down !== false) this.checkHit(source, event)
+        this.notify()
+      },
+      rollUp(source, event) {
+        const id = `${event.key}|${event.code ?? ''}`
+        let row = this.keys.find((entry) => entry.id === id)
+        if (row === undefined) {
+          row = {
+            id, key: event.key, code: event.code ?? '', page: 0, host: 0, remote: 0,
+            classified: false, hotkey: false, poll: false, vk: null, unknown: false,
+          }
+          this.keys = [row, ...this.keys]
+        }
+        row[source] += 1
+        if (source === 'page' && !row.classified) this.classify(row)
+      },
+      /**
+       * Ask the host whether this key can become a system-wide trigger. The
+       * host answers from the same table the real binding uses, so the page
+       * never claims more than the plugin can do; nothing is registered.
+       */
+      classify(row) {
+        if (this.classifying.has(row.id)) return
+        this.classifying.add(row.id)
+        void fetchJson('/stt-hant/keys/classify', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ keys: [{ key: row.key, code: row.code }] }),
+        }).then((payload) => {
+          const answer = Array.isArray(payload?.results) ? payload.results[0] : undefined
+          if (answer === undefined || answer === null) {
+            row.classified = true
+            row.unknown = true
+            this.notify()
+            return
+          }
+          row.hotkey = answer.hotkey === true
+          row.poll = answer.poll === true
+          row.vk = Number.isFinite(answer.vk) ? answer.vk : null
+          row.classified = true
+          this.notify()
+        }).catch(() => {
+          // A host that predates the route answers 404/405; the page says so
+          // instead of leaving the row on "checking" forever.
+          row.classified = true
+          row.unknown = true
+          this.notify()
+        }).finally(() => {
+          this.classifying.delete(row.id)
+        })
+      },
+      // ── the guided check: ask for one button at a time ──
+      startCheck() {
+        this.clearCheckTimer()
+        this.check.running = true
+        this.check.index = 0
+        this.check.results = []
+        this.check.strikes = 0
+        this.armCheck()
+        this.notify()
+      },
+      armCheck() {
+        this.clearCheckTimer()
+        if (!this.check.running) return
+        if (this.check.index >= REMOTE_BUTTONS.length) {
+          this.finishCheck()
+          return
+        }
+        this.check.timer = window.setTimeout(() => { this.checkMissed() }, CHECK_TIMEOUT_MS)
+        this.notify()
+      },
+      clearCheckTimer() {
+        if (this.check.timer) window.clearTimeout(this.check.timer)
+        this.check.timer = 0
+      },
+      checkHit(source, event) {
+        if (!this.check.running) return
+        // One physical press can arrive from two sources (the window sees the
+        // key *and* the helper reports it). Without this window the second copy
+        // would be credited to the next button in the list.
+        if (Date.now() < this.check.graceUntil) return
+        const button = REMOTE_BUTTONS[this.check.index]
+        if (button === undefined) return
+        const attempts = this.check.strikes + 1
+        this.check.graceUntil = Date.now() + 500
+        this.check.strikes = 0
+        this.checkRecord({
+          button,
+          found: true,
+          key: typeof event.key === 'string' ? event.key : '',
+          label: event.label ?? '',
+          source,
+          attempts,
+        })
+      },
+      checkMissed() {
+        if (!this.check.running) return
+        const button = REMOTE_BUTTONS[this.check.index]
+        if (button === undefined) return
+        // A sleeping remote swallows the press that wakes it (the connection has
+        // to come back first), so one quiet window is not proof that a button is
+        // unreachable: ask a second time before writing "not detected".
+        if (this.check.strikes < 1) {
+          this.check.strikes += 1
+          this.check.timer = window.setTimeout(() => { this.checkMissed() }, CHECK_TIMEOUT_MS)
+          this.notify()
+          return
+        }
+        this.check.strikes = 0
+        this.checkRecord({ button, found: false, attempts: 2 })
+      },
+      /** "Skip" is a deliberate miss: the user could not try that button. */
+      skipCheck() {
+        if (!this.check.running) return
+        const button = REMOTE_BUTTONS[this.check.index]
+        if (button === undefined) return
+        this.check.strikes = 0
+        this.checkRecord({ button, found: false, skipped: true })
+      },
+      checkRecord(entry) {
+        this.check.results = [...this.check.results, entry]
+        this.check.index += 1
+        this.persistCheck(entry)
+        this.armCheck()
+        this.notify()
+      },
+      finishCheck() {
+        this.check.running = false
+        this.clearCheckTimer()
+        const missing = this.check.results.filter((row) => !row.found).map((row) => row.button)
+        this.persistCheck({
+          event: 'probe-check-done',
+          total: REMOTE_BUTTONS.length,
+          found: this.check.results.filter((row) => row.found).map((row) => row.button),
+          missing,
+        })
+        this.notify()
+      },
+      stopCheck() {
+        if (!this.check.running) return
+        this.check.running = false
+        this.clearCheckTimer()
+        this.persistCheck({ event: 'probe-check-stopped', done: this.check.results.length })
+        this.notify()
+      },
+      /**
+       * Keep the check on disk, so the result survives a reload and can be read
+       * back from `~/.dsh/cache/dsh-stt-hant/telemetry-client.jsonl`. The
+       * telemetry route already exists on older hosts, so a check works without
+       * waiting for a host restart.
+       */
+      persistCheck(entry) {
+        try {
+          void fetchJson('/stt-hant/telemetry', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              event: 'probe-check',
+              client: PLUGIN_VERSION,
+              platform: globalKeysRuntime.status?.platform ?? null,
+              ...entry,
+            }),
+          }).catch(() => {})
+        } catch { /* diagnostics are best effort */ }
+      },
+      /** One raw event during a check: which path heard what, and when. */
+      persistEvent(source, event) {
+        try {
+          void fetchJson('/stt-hant/telemetry', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              event: 'probe-event',
+              client: PLUGIN_VERSION,
+              source,
+              down: event.down === true,
+              key: typeof event.key === 'string' ? event.key : '',
+              code: typeof event.code === 'string' ? event.code : '',
+            }),
+          }).catch(() => {})
+        } catch { /* diagnostics are best effort */ }
       },
     }
 
@@ -257,6 +544,10 @@ window.__ModuleLoader__.load({
       },
       handleDown(event) {
         if (event.repeat) return false
+        // The key-test area owns the keyboard while it is open: pressing a
+        // button there has to test the button, not start a recording (and then
+        // deliver text somewhere).
+        if (keyProbe.active) return false
         if (this.learning !== null) return this.capture(event)
         if (event.key === 'Escape' && micSession.phase !== 'idle') {
           micSession.cancel()
@@ -449,10 +740,7 @@ window.__ModuleLoader__.load({
           if (token !== this.token) return
           const converted = cleanTranscript(await convertTranscriptText(transcript.text))
           if (converted === '') throw new Error('沒有辨識到文字')
-          // One three-way choice: the focused window, the clipboard, or the draft.
-          if (outputMode.mode === 'focused') await injectIntoFocusedApp(converted)
-          else if (outputMode.mode === 'clipboard') await navigator.clipboard.writeText(converted)
-          else insertQuickText(converted)
+          await deliverTranscript(converted)
           this.setPhase('feedback')
           this.timer = window.setTimeout(() => {
             if (token === this.token && this.phase === 'feedback') this.setPhase('idle')
@@ -503,20 +791,97 @@ window.__ModuleLoader__.load({
       }, 3_500)
     }
 
+    /**
+     * Insert into the DSH composer through the composer's own insertion API.
+     * The composer is mounted only on a conversation page, so this can
+     * legitimately have nowhere to go; the caller decides what happens then.
+     * @param {string} text - finished transcript.
+     * @returns {boolean} true when the text really landed in the draft.
+     */
     function insertQuickText(text) {
-      if (typeof text !== 'string' || text === '') return
+      if (typeof text !== 'string' || text === '') return false
       const insertion = remoteMicRuntime.insertion
-      if (insertion !== null) {
-        try { const span = insertion.captureInsertion(); if (insertion.insertText(text, span)) return } catch { /* ignore */ }
+      if (insertion === null) return false
+      try {
+        const span = insertion.captureInsertion()
+        return insertion.insertText(text, span) === true
+      } catch {
+        // The composer may have been disposed between capture and insert.
+        return false
       }
-      void navigator.clipboard.writeText(text).catch(() => {})
     }
 
     /**
-     * Where a finished transcript goes; one three-way choice, see OUTPUT_MODES.
-     * `focused` was always a choice of its own, so a stored `focused` still
-     * wins. Otherwise the old "copy instead of inserting" flag means
-     * `clipboard`; anything else is `draft`.
+     * True when a paste would land in a control that accepts typing.
+     *
+     * With another application in front, the OS paste goes there — that is the
+     * whole point of a system-wide key. With DSH in front but nothing editable
+     * focused (the sidebar, a card, the console), a paste would land nowhere,
+     * so the composer draft is the one place left that can show the text.
+     * @returns {boolean} whether pasting is worth it.
+     */
+    function focusTakesTyping() {
+      try {
+        if (typeof document === 'undefined' || typeof document.hasFocus !== 'function') return true
+        if (document.hasFocus() !== true) return true
+        const active = document.activeElement
+        if (active === null || active === undefined) return false
+        const tag = String(active.tagName ?? '').toLowerCase()
+        if (tag === 'textarea') return active.disabled !== true && active.readOnly !== true
+        if (tag === 'input') {
+          if (NON_TEXT_INPUTS.includes(String(active.type ?? 'text').toLowerCase())) return false
+          return active.disabled !== true && active.readOnly !== true
+        }
+        return active.isContentEditable === true
+      } catch {
+        return true
+      }
+    }
+
+    /**
+     * Put one finished transcript where the user actually is.
+     *
+     * `focused` pastes into whatever control has the focus, through the host's
+     * native helper; `draft` inserts through the composer; `clipboard` copies.
+     * Every destination can be unavailable — the helper is Windows-only, and a
+     * DSH page without a conversation has no composer — so the fallbacks below
+     * keep a finished transcript from disappearing. The previous version copied
+     * it to the clipboard without a word, which reads exactly like "the key did
+     * nothing".
+     * @param {string} text - the converted transcript.
+     * @returns {Promise<'draft'|'focused'|'clipboard'>} where the text really went.
+     */
+    async function deliverTranscript(text) {
+      if (typeof text !== 'string' || text.trim() === '') throw new Error('沒有可注入的文字')
+      if (outputMode.mode === 'clipboard') {
+        await navigator.clipboard.writeText(text)
+        return 'clipboard'
+      }
+      if (outputMode.mode === 'focused') {
+        // An explicit destination: attempt the paste even where the helper is
+        // known to be missing, so the failure names the real reason instead of
+        // quietly downgrading the text to some other place.
+        if (!focusTakesTyping() && insertQuickText(text)) return 'draft'
+        await injectIntoFocusedApp(text)
+        return 'focused'
+      }
+      if (insertQuickText(text)) return 'draft'
+      // No composer on this page: the focused control is the only other way in.
+      if (canInjectIntoFocusedApp() && focusTakesTyping()) {
+        await injectIntoFocusedApp(text)
+        return 'focused'
+      }
+      await navigator.clipboard.writeText(text)
+      setRemoteMicNotice('這個頁面收不到文字：已複製到剪貼簿。', 'info')
+      return 'clipboard'
+    }
+
+    /**
+     * The user's own pick, see OUTPUT_MODES. `focused` was always a choice of
+     * its own, so a stored `focused` still wins. Otherwise the old "copy instead
+     * of inserting" flag means `clipboard`; anything else is `draft`. The
+     * effective destination may still be moved by the listening scope — see
+     * applyScopeToDestination, which never writes here.
      */
     function readOutputMode() {
       const saved = store.read(STORAGE.outputMode, '')
@@ -742,6 +1107,29 @@ window.__ModuleLoader__.load({
 
     function publishRemoteMicStatus(status) {
       if (Number.isFinite(status?.seq)) remoteMicRuntime.seq = status.seq
+      // The remote's own HID reports (the macOS helper): a usage code the OS
+      // never turns into a keyboard event still shows up here, which is exactly
+      // the difference the key-test area is looking for. Read before the
+      // "unchanged status" shortcut below, because a key report can arrive
+      // without the transport's seq moving.
+      if (keyProbe.active) {
+        for (const key of Array.isArray(status?.keys) ? status.keys : []) {
+          const usage = Number(key?.usage)
+          if (!Number.isFinite(usage)) continue
+          const seq = Number(key?.seq) || 0
+          if (seq !== 0 && seq < keyProbe.remoteSeen) keyProbe.remoteSeen = 0
+          if (seq !== 0 && seq <= keyProbe.remoteSeen) continue
+          if (seq !== 0) keyProbe.remoteSeen = seq
+          const name = KEY_NAMES[usage] ?? `usage 0x${usage.toString(16)}`
+          keyProbe.record('remote', {
+            down: key?.down === true,
+            key: name,
+            code: '',
+            label: name,
+            detail: `usage 0x${usage.toString(16)}`,
+          })
+        }
+      }
       const previousPhase = remoteMicRuntime.status?.phase ?? null
       const previousSeq = remoteMicRuntime.status?.seq ?? null
       // A poll tick that returns the same state must not re-render the UI: at
@@ -824,15 +1212,14 @@ window.__ModuleLoader__.load({
           convert: Number.isFinite(timings.convertMs) ? timings.convertMs : null,
         },
       }
-      // Same delivery contract as the built-in voice input: insert immediately.
-      const insertion = remoteMicRuntime.insertion
-      if (insertion !== null && result.hant !== '') {
-        try {
-          const span = insertion.captureInsertion()
-          if (!insertion.insertText(result.hant, span)) {
-            void navigator.clipboard.writeText(result.hant).catch(() => {})
-          }
-        } catch { /* the draft may have been disposed */ }
+      // The same destination rules as the recording keys: this utterance may
+      // have been spoken from another window (the remote's own button is held,
+      // not a DSH key), so the text follows the user instead of always landing
+      // in a draft they cannot see.
+      if (result.hant !== '') {
+        void deliverTranscript(result.hant).catch((error) => {
+          setRemoteMicNotice(`貼上文字失敗：${errorText(error)}`, 'error')
+        })
       }
       publishRemoteMicResult(result)
       // Playback only: fetch the WAV after the text is already in the draft.
@@ -993,17 +1380,34 @@ window.__ModuleLoader__.load({
       try { return /Windows/i.test(navigator.userAgent) } catch { return false }
     }
 
-    // With the recording keys already working in any app, the transcript has to
-    // land where the user is typing too; leaving it in a DSH draft behind the
-    // window is exactly the "I see the key, but no text" report. Only the
-    // untouched default moves — an explicit choice in the panel always wins,
-    // and so does the old copy flag.
-    if (store.read(STORAGE.outputMode, '') === ''
-      && outputMode.mode === 'draft'
-      && globalKeysRuntime.enabled
-      && canInjectIntoFocusedApp()) {
-      outputMode.mode = 'focused'
+    /**
+     * Make the text destination follow the listening scope.
+     *
+     * While the global helper owns the recording key the user may be in any
+     * window, so "insert into the DSH draft" puts the text behind the window
+     * they are looking at — the "I press the key outside DSH and nothing
+     * appears" report. With system-wide keys, and only where the paste helper
+     * exists, the effective destination is therefore the focused window. The
+     * stored pick is left alone: turning the scope back to "only while DSH is
+     * focused" restores a draft destination by itself, and any explicit pick in
+     * the panel (focused or clipboard) always wins.
+     * @returns {boolean} true when the effective destination moved.
+     */
+    function applyScopeToDestination() {
+      const stored = readOutputMode()
+      const next = globalKeysRuntime.enabled && canInjectIntoFocusedApp() && stored === 'draft'
+        ? 'focused'
+        : stored
+      if (next === outputMode.mode) return false
+      outputMode.mode = next
+      outputMode.notify()
+      return true
     }
+
+    // A profile that stored "draft" and then turned on system-wide keys has been
+    // dictating into an invisible draft ever since; correct the destination on
+    // load instead of waiting for the user to re-pick it.
+    applyScopeToDestination()
 
     function notifyGlobalKeys() {
       for (const listener of [...globalKeysRuntime.listeners]) {
@@ -1047,9 +1451,26 @@ window.__ModuleLoader__.load({
       if (typeof entry.key !== 'string' || typeof entry.code !== 'string') {
         // The host could not name this key. Showing the raw numbers is how the
         // user finds out that the remote sends something unexpected.
+        keyProbe.record('host', {
+          down: entry.down === true,
+          label: globalRawLabel(entry.raw),
+          detail: 'host could not name it',
+        })
         recordingKeys.rememberRaw(globalRawLabel(entry.raw))
         return
       }
+      // The key-test area sees every event the helper reports, bound or not.
+      keyProbe.record('host', {
+        down: entry.down === true,
+        key: entry.key,
+        code: entry.code,
+        label: `${entry.key} · ${entry.code}`,
+        detail: [
+          globalRawLabel(entry.raw),
+          entry.poll === true ? 'watch' : 'hotkey',
+          typeof entry.hotkey === 'string' ? entry.hotkey : '',
+        ].filter((part) => part !== '').join(' · '),
+      })
       const event = globalKeyEvent(entry)
       if (entry.down === true) {
         recordingKeys.polled = entry.poll === true
@@ -1167,6 +1588,15 @@ window.__ModuleLoader__.load({
           keys.push({ slot, key: binding.key, code: binding.code })
         }
       }
+      // While the key test is open, also watch the keys the operating system
+      // keeps to itself. They never reach the page, so watching is the only way
+      // to find out whether Windows reports them at all — and the answer decides
+      // whether a "missing" remote button can ever be used.
+      if (keyProbe.active) {
+        for (const candidate of PROBE_WATCH_CANDIDATES) {
+          keys.push({ slot: `probe:${candidate}`, key: candidate, code: candidate })
+        }
+      }
       try {
         const status = await fetchJson('/stt-hant/keys/bind', {
           method: 'POST',
@@ -1226,6 +1656,10 @@ window.__ModuleLoader__.load({
       globalKeysRuntime.enabled = enabled === true
       // '0' means "the user said no", which must survive the default-on rule.
       store.write(STORAGE.globalKeys, globalKeysRuntime.enabled ? '1' : '0')
+      // The destination follows the scope in both directions: turning the key
+      // back into a window-only key also restores an "insert into the draft"
+      // destination.
+      applyScopeToDestination()
       notifyGlobalKeys()
       if (!globalKeysRuntime.enabled) {
         closeGlobalKeyStream()
@@ -1248,16 +1682,17 @@ window.__ModuleLoader__.load({
     // ───────────────────── locale dictionaries ─────────────────────
     // `zh` is Traditional Chinese: this bundle exists for Traditional Chinese
     // users, so its own console copy is Traditional even when DSH runs zh-CN.
-    // The keys follow the console's three areas, and every user-facing idea has
+    // The keys follow the console's areas, and every user-facing idea has
     // exactly one string here, in the area that owns it.
     const zh = {
-      // The shell: title, the three areas, the summary strip.
+      // The shell: title, the areas, the summary strip.
       'panel.title': '語音輸入',
-      'panel.subtitle': '功能、設備、設定——三個區域各管一件事。',
+      'panel.subtitle': '功能、設備、設定三個區域各管一件事；按鍵測試用來查有哪顆鍵收不到。',
       'tab.aria': '面板分頁',
       'tab.use': '功能',
       'tab.devices': '設備',
       'tab.settings': '設定',
+      'tab.probe': '按鍵測試',
       'summary.title': '目前設定',
       'summary.mic': '麥克風',
       'summary.keys': '錄音鍵',
@@ -1320,9 +1755,10 @@ window.__ModuleLoader__.load({
       'output.focused': '貼到前景視窗',
       'output.clipboard': '複製到剪貼簿',
       'output.hint.draft': '辨識結果插入對話框的草稿。',
-      'output.hint.focused': '貼到你當時正在用的視窗（記事本、瀏覽器、終端機都行）；視窗要有焦點。',
+      'output.hint.focused': '貼到你當時正在用的視窗（DSH 裡的任何欄位、記事本、瀏覽器都行），不用先切回 DSH；視窗要有焦點。',
       'output.hint.clipboard': '只複製，不插入也不貼上。',
-      'output.globalDraftHint': '全域按鍵開著，但輸出是「插入 DSH 草稿」：你在其他視窗錄音時，文字仍然會進 DSH 草稿。想直接貼進正在用的視窗，把這裡改成「貼到前景視窗」。',
+      'output.scopeDraft': '「整個系統」時，文字貼到你當時正在用的視窗，所以沒有「插入 DSH 草稿」；要它回到草稿，把「監聽範圍」改回「只在 DSH 視窗」。',
+      'output.globalDraftHint': '「貼到前景視窗」的小幫手目前只有 Windows 版：macOS 開「整個系統」時，文字仍然只會進 DSH 草稿。',
 
       // 設備: the input priority, then the system microphone with its keys and
       // the optional remote microphone.
@@ -1361,6 +1797,7 @@ window.__ModuleLoader__.load({
       'globalKeys.starting': '全域按鍵：啟動中…',
       'globalKeys.error': '全域按鍵：錯誤',
       'globalKeys.hint': '選「整個系統」時，錄音鍵在任何視窗都有效；插件只把你綁定的鍵送進 DSH，其他按鍵不會被記錄，打字照常。',
+      'globalKeys.hint.paste': '完成的文字會貼到你當時正在用的視窗——包括 DSH 裡正在編輯的欄位；要它回 DSH 草稿，把監聽範圍改回「只在 DSH 視窗」。',
       'globalKeys.more': '全域按鍵的限制',
       'globalKeys.limit.win32': '限制：快捷鍵會吞掉你綁定的那個鍵（其他程式收不到），所以請綁 F 鍵；綁字母會令該字母在整個系統打不出來。',
       'globalKeys.limit.darwin': 'macOS：小幫手要「輸入監控」權限（系統設定 › 隱私權與安全性 › 輸入監控，勾選 DeepSeek Harness）。它不會吞掉任何按鍵，按下與放開都收得到，所以遙控器那顆右 Ctrl 可以直接按住說話；只有你綁定的鍵會送進 DSH，其他按鍵留在小幫手內、不會被記錄。',
@@ -1483,6 +1920,68 @@ window.__ModuleLoader__.load({
       'panel.version.host': 'client v{client} · host v{host}',
       'panel.version.mismatch': '版本不一致：請重新載入頁面，或重新載入插件。',
 
+      // 按鍵測試: an activity, not a setting. Three capture paths, side by side.
+      'probe.title': '遙控器按鍵測試',
+      'probe.hint': '逐顆按遙控器，看插件收不收得到。',
+      'probe.running': '測試中',
+      'probe.paused': '未開始',
+      'probe.how': '開著這一頁時錄音鍵會暫停：按什麼都只會被記錄，不會開始錄音。',
+      'probe.hostOn': '全域小幫手：有回應',
+      'probe.hostOff': '全域小幫手：未啟動',
+      'probe.hostHint': '小幫手只回報已綁定的鍵，所以未綁定的鍵不會走這條路。',
+      'probe.remoteOn': '遙控器通道：有',
+      'probe.remoteOff': '遙控器通道：無',
+      'probe.remoteHint': '遙控器自己的 HID 報告（目前只有 macOS 小幫手提供）；有這個通道時，連作業系統沒轉成鍵盤鍵的按鈕也會出現在這裡。',
+      'probe.clear': '清除',
+      'probe.copy': '複製結果',
+      'probe.copied': '已複製結果',
+      'probe.keys': '收到過的鍵',
+      'probe.events': '即時記錄',
+      'probe.empty': '還沒有收到任何鍵。保持這一頁開著，逐顆按遙控器上的按鈕。',
+      'probe.noEvents': '（未收到事件）',
+      'probe.counts': '視窗 {page} · 全域 {host} · 遙控器 {remote}',
+      'probe.source.page': '視窗',
+      'probe.source.host': '全域',
+      'probe.source.remote': '遙控器',
+      'probe.remoteOnly': '只經遙控器通道收到',
+      'probe.seenByHost': '全域小幫手收到',
+      'probe.checking': '檢查中…',
+      'probe.canHotkey': '可做全域快捷鍵（vk {vk}）',
+      'probe.canWatch': '只可 watch（vk {vk}，單獨修飾鍵）',
+      'probe.cannotGlobal': '做不到全域鍵（只在視窗收到）',
+      'probe.classifyFailed': '問不到宿主（可能仍是舊版，重啟 DSH 後再試）',
+      'probe.check': '逐顆檢查',
+      'probe.check.hint': '逐顆按一次：由「語音」到「音量－」，收到就自動跳去下一顆。遙控器睡著時，第一下可能只會喚醒它——所以同一顆會問兩次才記為未偵測到；先隨便按一下遙控器喚醒它會更順。',
+      'probe.check.hintAfter': '已經檢查過一次；要再試就按「再檢查一次」。',
+      'probe.check.start': '開始逐顆檢查',
+      'probe.check.again': '再檢查一次',
+      'probe.check.skip': '跳過',
+      'probe.check.stop': '停止',
+      'probe.check.prompt': '請按遙控器上的「{button}」（{index}/{total}）…',
+      'probe.check.promptRetry': '未收到「{button}」，再按一次（{index}/{total}）…',
+      'probe.check.found': '✓ {key}',
+      'probe.check.missed': '✗ 未偵測到',
+      'probe.check.skipped': '— 已跳過',
+      'probe.check.all': '全部按鈕都收到。',
+      'probe.check.missing': '未偵測到：{buttons}',
+      'probe.check.skippedCount': '另有 {skipped} 顆跳過（未測試）',
+      'probe.check.quiet': '遙控器麥克風（ATVV）開著：測試時先在「設備 → 遙控器麥克風」按「停止」，讓 BLE 連線只剩鍵盤，按鍵會穩定些。',
+      'probe.watchNote': '開著這一頁時，全域小幫手會順便監聽系統保留的鍵（音量＋／－、靜音、上一頁、下一頁、播放）：這些鍵 Windows 不會交給任何程式，這是唯一能知道系統收不收得到的方法；離開這一頁就會取消。',
+      'probe.button.voice': '語音',
+      'probe.button.ok': 'OK',
+      'probe.button.up': '上',
+      'probe.button.down': '下',
+      'probe.button.left': '左',
+      'probe.button.right': '右',
+      'probe.button.home': 'Home',
+      'probe.button.menu': '選單',
+      'probe.button.back': '返回',
+      'probe.button.tv': 'TV',
+      'probe.button.power': '電源',
+      'probe.button.volumeUp': '音量＋',
+      'probe.button.volumeDown': '音量－',
+      'probe.missing': '按過某一顆而這裡沒有出現，那顆就是目前路徑截不到的：可能被系統或電視先接收，或它根本不是鍵盤事件。用上面的「逐顆檢查」把每一顆試一次，結果會寫入紀錄（`telemetry-client.jsonl`），再由「複製結果」貼回來。',
+
       // Shared: preparation states, failures, and the composer control.
       'phase.ready': '可使用',
       'phase.standby': '待命',
@@ -1524,13 +2023,14 @@ window.__ModuleLoader__.load({
 
     /** English dictionary; mirrors the key set of `zh` exactly (a test enforces it). */
     const en = {
-      // The shell: title, the three areas, the summary strip.
+      // The shell: title, the areas, the summary strip.
       'panel.title': 'Traditional Chinese voice',
-      'panel.subtitle': 'Features, devices and settings — three areas, one job each.',
+      'panel.subtitle': 'Features, devices and settings — one job each — plus a key test that shows which buttons never arrive.',
       'tab.aria': 'Panel areas',
       'tab.use': 'Features',
       'tab.devices': 'Devices',
       'tab.settings': 'Settings',
+      'tab.probe': 'Key test',
       'summary.title': 'Current setup',
       'summary.mic': 'Microphone',
       'summary.keys': 'Recording key',
@@ -1593,9 +2093,10 @@ window.__ModuleLoader__.load({
       'output.focused': 'Type into the focused window',
       'output.clipboard': 'Copy to the clipboard',
       'output.hint.draft': 'The transcript is inserted into the composer draft.',
-      'output.hint.focused': 'Types into whichever window you are using (editor, browser, terminal); that window needs the focus.',
+      'output.hint.focused': 'Types into whatever you are using at that moment — any field inside DSH, an editor, a browser — so there is nothing to switch back to; that window needs the focus.',
       'output.hint.clipboard': 'Only copies; it neither inserts nor pastes.',
-      'output.globalDraftHint': 'Global keys are on but the output is “insert into the DSH draft”: dictating from another window still fills the DSH draft. To type into the window you are actually using, switch the output here to “paste into the focused window”.',
+      'output.scopeDraft': 'With “System-wide” the text is pasted into the window you are using, so “insert into the DSH draft” is not offered; to fill the draft again, set the listening scope back to “Only while DSH is focused”.',
+      'output.globalDraftHint': 'The paste helper exists on Windows only for now, so on macOS a system-wide key still delivers the text into the DSH draft.',
 
       // Devices: the input priority, then the system microphone with its keys
       // and the optional remote microphone.
@@ -1634,6 +2135,7 @@ window.__ModuleLoader__.load({
       'globalKeys.starting': 'Global keys: starting…',
       'globalKeys.error': 'Global keys: error',
       'globalKeys.hint': 'With “System-wide” the recording keys work in any window; the plugin sends only the keys you bind into DSH, records nothing else, and typing is unaffected.',
+      'globalKeys.hint.paste': 'The finished text is pasted into the window you are using — including the field you are editing inside DSH. To fill the DSH draft instead, set the scope back to “Only while DSH is focused”.',
       'globalKeys.more': 'Global-key limits',
       'globalKeys.limit.win32': 'Limits: the hotkey swallows the key it binds (other programs never see it), so bind an F-key; binding a letter makes that letter unusable system-wide.',
       'globalKeys.limit.darwin': 'macOS: the helper needs the Input Monitoring permission (System Settings › Privacy & Security › Input Monitoring, tick DeepSeek Harness). Nothing is swallowed and both press and release arrive, so the remote’s lone right Ctrl can hold to talk; only the keys you bind are sent into DSH, everything else stays inside the helper and is never recorded.',
@@ -1755,6 +2257,68 @@ window.__ModuleLoader__.load({
       'panel.footnote': 'Recognition is done by the selected recognizer; Simplified → Traditional is a separate step afterwards, controlled by the “Traditional output” switch.',
       'panel.version.host': 'client v{client} · host v{host}',
       'panel.version.mismatch': 'Version mismatch: reload the page or remount the plugin.',
+
+      // Key test: an activity, not a setting. Three capture paths, side by side.
+      'probe.title': 'Remote key test',
+      'probe.hint': 'Press every remote button and see what the plugin hears.',
+      'probe.running': 'Testing',
+      'probe.paused': 'Not running',
+      'probe.how': 'While this page is open the recording keys are paused: a press is only logged and never starts a recording.',
+      'probe.hostOn': 'Global helper: reporting',
+      'probe.hostOff': 'Global helper: not running',
+      'probe.hostHint': 'It reports only the keys that are bound, so an unbound key never arrives on this path.',
+      'probe.remoteOn': 'Remote channel: present',
+      'probe.remoteOff': 'Remote channel: none',
+      'probe.remoteHint': 'The remote’s own HID reports (the macOS helper only for now); with this channel, buttons the OS never turns into keyboard keys still appear here.',
+      'probe.clear': 'Clear',
+      'probe.copy': 'Copy result',
+      'probe.copied': 'Result copied',
+      'probe.keys': 'Keys seen',
+      'probe.events': 'Live log',
+      'probe.empty': 'No key received yet. Keep this page open and press the remote’s buttons one by one.',
+      'probe.noEvents': '(no events yet)',
+      'probe.counts': 'window {page} · global {host} · remote {remote}',
+      'probe.source.page': 'window',
+      'probe.source.host': 'global',
+      'probe.source.remote': 'remote',
+      'probe.remoteOnly': 'only on the remote channel',
+      'probe.seenByHost': 'the global helper saw it',
+      'probe.checking': 'checking…',
+      'probe.canHotkey': 'can be a global hotkey (vk {vk})',
+      'probe.canWatch': 'watch-only (vk {vk}, a lone modifier)',
+      'probe.cannotGlobal': 'no global path (window only)',
+      'probe.classifyFailed': 'could not ask the host (it may still be the old build; restart DSH)',
+      'probe.check': 'Guided check',
+      'probe.check.hint': 'Press each button once, from “Voice” to “Volume −”: one answer moves the check on. A sleeping remote swallows the press that wakes it, so every button is asked twice before it counts as not detected — pressing any button once first makes the run smoother.',
+      'probe.check.hintAfter': 'The check has run; press “Run again” to repeat it.',
+      'probe.check.start': 'Start guided check',
+      'probe.check.again': 'Run again',
+      'probe.check.skip': 'Skip',
+      'probe.check.stop': 'Stop',
+      'probe.check.prompt': 'Press “{button}” on the remote ({index}/{total})…',
+      'probe.check.promptRetry': 'Nothing yet for “{button}” — press it once more ({index}/{total})…',
+      'probe.check.found': '✓ {key}',
+      'probe.check.missed': '✗ not detected',
+      'probe.check.skipped': '— skipped',
+      'probe.check.all': 'Every button answered.',
+      'probe.check.missing': 'Not detected: {buttons}',
+      'probe.check.skippedCount': '{skipped} more skipped (not tested)',
+      'probe.check.quiet': 'The remote microphone (ATVV) is on: stop it under Devices → Remote microphone while testing, so the BLE link carries only the keyboard and the buttons arrive reliably.',
+      'probe.watchNote': 'While this page is open the global helper also watches the keys Windows keeps to itself (volume ±, mute, back, forward, play): no application ever receives them, so this is the only way to learn whether the OS reports them. Leaving the page drops the extra watches.',
+      'probe.button.voice': 'Voice',
+      'probe.button.ok': 'OK',
+      'probe.button.up': 'Up',
+      'probe.button.down': 'Down',
+      'probe.button.left': 'Left',
+      'probe.button.right': 'Right',
+      'probe.button.home': 'Home',
+      'probe.button.menu': 'Menu',
+      'probe.button.back': 'Back',
+      'probe.button.tv': 'TV',
+      'probe.button.power': 'Power',
+      'probe.button.volumeUp': 'Volume +',
+      'probe.button.volumeDown': 'Volume −',
+      'probe.missing': 'If you pressed a button and nothing appeared here, that button is beyond the current capture paths — the OS or the TV may take it first, or it never arrives as a keyboard event. Run the guided check above to try every button once; the result is written to the log (`telemetry-client.jsonl`) as well as copied by “Copy result”.',
 
       // Shared: preparation states, failures, and the composer control.
       'phase.ready': 'Ready',
@@ -2327,6 +2891,7 @@ window.__ModuleLoader__.load({
         font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
         font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
       .stt-log-row[data-match='true'] { color: var(--dsw-alias-state-success-primary); }
+      .stt-log-row[data-tone='warn'] { color: var(--dsw-alias-state-warn-primary); }
       .stt-time { min-width: 82px; opacity: .75; }
       .stt-toggle { display: inline-flex; align-items: center; gap: 8px; height: 26px;
         font-size: 12.5px; cursor: pointer; user-select: none; }
@@ -2747,18 +3312,26 @@ window.__ModuleLoader__.load({
         return text
       }, [t])
 
-      /** The three areas, in tab order. */
-      const TAB_ORDER = ['use', 'devices', 'settings']
       /**
-       * Which area is open: features, devices or settings. The choice is
-       * remembered so reopening the console lands where the user left it.
-       * The earlier drafts also had an "advanced" tab; most of what it held
-       * (the remote microphone and its keys) now lives under devices.
+       * The four areas, in tab order: features, devices, settings, and the
+       * key-test probe. The first three are the setup; the probe is an activity
+       * ("press every button and see which ones we hear"), so it is not a
+       * setting and does not belong inside any of them.
+       */
+      const TAB_ORDER = ['use', 'devices', 'settings', 'probe']
+      /**
+       * Which area is open. The choice is remembered so reopening the console
+       * lands where the user left it. The earlier drafts also had an "advanced"
+       * tab; most of what it held (the remote microphone and its keys) now lives
+       * under devices.
        */
       const [tab, setTab] = useState(() => {
         const saved = store.read(STORAGE.tab, '')
-        if (TAB_ORDER.includes(saved)) return saved
-        return saved === 'advanced' ? 'devices' : 'use'
+        const initial = TAB_ORDER.includes(saved) ? saved : saved === 'advanced' ? 'devices' : 'use'
+        // The probe listens only while its own area is the open one, and the
+        // remembered choice may well be it.
+        keyProbe.setActive(initial === 'probe')
+        return initial
       })
 
       // ── speech service ──
@@ -3195,7 +3768,20 @@ window.__ModuleLoader__.load({
         sync()
         return unsubscribe
       }, [])
-      // Leaving the console while "press a key" is armed must not keep the next
+      // The key-test area is a probe, not a setting: it only listens while its
+      // own tab is open (see switchTab), and unmounting the console disarms it.
+      const [probeState, setProbeState] = useState(() => keyProbe.snapshot())
+      useEffect(() => {
+        const sync = () => setProbeState(keyProbe.snapshot())
+        const unsubscribe = keyProbe.subscribe(sync)
+        sync()
+        return () => {
+          unsubscribe()
+          keyProbe.setActive(false)
+          // Drop the extra watched keys the probe added.
+          scheduleGlobalBindingsSync()
+        }
+      }, [])      // Leaving the console while "press a key" is armed must not keep the next
       // keystroke captive for a card that is no longer visible.
       useEffect(() => () => {
         if (recordingKeys.learning !== null) recordingKeys.cancelLearning()
@@ -3490,6 +4076,12 @@ window.__ModuleLoader__.load({
       const switchTab = (next) => {
         setTab(next)
         store.write(STORAGE.tab, next)
+        // A probe that stayed armed on another area would keep the recording
+        // keys disabled with nothing on screen saying why.
+        keyProbe.setActive(next === 'probe')
+        // Entering or leaving the probe also adds/removes the extra watched
+        // keys it asks the host for.
+        scheduleGlobalBindingsSync()
       }
 
       /** Open another area and bring one of its cards into view. */
@@ -3893,6 +4485,14 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      // System-wide keys own the destination: the text has to follow the user to
+      // the window they are working in, so "insert into the DSH draft" is not a
+      // choice there (see applyScopeToDestination). Where the paste helper is
+      // missing the draft stays, and the warning below says what that costs.
+      const draftDestination = !(globalState.enabled && canInjectIntoFocusedApp())
+      const outputDestinations = draftDestination
+        ? OUTPUT_MODES
+        : OUTPUT_MODES.filter((mode) => mode !== 'draft')
       const outputCard = h('section', {
         className: 'stt-card', id: 'stt-hant-output', 'aria-labelledby': 'stt-hant-output-title',
       },
@@ -3905,13 +4505,14 @@ window.__ModuleLoader__.load({
             h('select', {
               id: 'stt-hant-output-mode',
               className: 'stt-select stt-grow',
-              value: outputState.mode,
+              value: outputDestinations.includes(outputState.mode) ? outputState.mode : outputDestinations[0],
               onChange: (event) => { outputMode.set(event.target.value) },
-            }, ...OUTPUT_MODES.map((mode) => h('option', { key: mode, value: mode }, say(`output.${mode}`)))),
+            }, ...outputDestinations.map((mode) => h('option', { key: mode, value: mode }, say(`output.${mode}`)))),
             h('p', { className: 'stt-note' }, say(`output.hint.${outputState.mode}`)),
-            // Global keys + draft output silently does the wrong thing: you
-            // dictate from another window and the text lands in a draft you
-            // cannot see.
+            // Why the draft is missing from the list, and how to get it back.
+            draftDestination ? null : h('p', { className: 'stt-note' }, say('output.scopeDraft')),
+            // macOS has no paste helper yet, so a system-wide key still fills the
+            // draft: say so instead of promising text that cannot arrive.
             globalState.enabled && outputState.mode === 'draft'
               ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('output.globalDraftHint'))
               : null,
@@ -4041,6 +4642,12 @@ window.__ModuleLoader__.load({
             }))
             : null,
           h('p', { className: 'stt-note' }, say('globalKeys.hint')),
+          // The scope does not stop at the key: what the finished text does is
+          // the other half of "system-wide", and it has to be said here because
+          // it is not something the user can see from another window.
+          globalState.enabled && canInjectIntoFocusedApp()
+            ? h('p', { className: 'stt-note' }, say('globalKeys.hint.paste'))
+            : null,
           h('details', { className: 'stt-details' },
             h('summary', {}, say('globalKeys.more')),
             h('div', { className: 'stt-details-body' },
@@ -4184,8 +4791,10 @@ window.__ModuleLoader__.load({
           h('summary', {}, say('section.keys')),
           h('div', { className: 'stt-details-body' },
             h('div', { className: 'stt-row' },
-              StatusPill({ tone: remoteMic?.hid?.ok ? 'success' : 'error' },
-                remoteMic?.hid?.ok ? say('keys.seized') : say('keys.notSeized', { error: remoteMic?.hid?.error ?? '—' })),
+              StatusPill({
+                tone: remoteMic?.hid?.ok ? 'success' : 'error',
+                children: remoteMic?.hid?.ok ? say('keys.seized') : say('keys.notSeized', { error: remoteMic?.hid?.error ?? '—' }),
+              }),
               h('span', { className: 'stt-note' }, say('keys.learning', {
                 keys: (remoteMic?.keys ?? []).slice(-4).map((entry) => `${KEY_NAMES[entry.usage] ?? `0x${entry.usage.toString(16)}`}${entry.down ? '↓' : '↑'}`).join(' ') || '—',
               })),
@@ -4547,6 +5156,184 @@ window.__ModuleLoader__.load({
           : null,
       )
 
+      // ── 按鍵測試: what the plugin can actually see ──
+      // The question this page answers is "which buttons does the remote have
+      // that we never hear about?", so it shows the three capture paths side by
+      // side instead of hiding them behind a binding. A key that never appears
+      // in any column is the one the next capture mechanism has to reach.
+      const probeGlobalLabel = (row) => {
+        if (row.remote > 0 && row.page === 0 && row.host === 0) return say('probe.remoteOnly')
+        if (row.host > 0) return say('probe.seenByHost')
+        if (!row.classified) return say('probe.checking')
+        if (row.unknown) return say('probe.classifyFailed')
+        const vk = `0x${Number(row.vk ?? 0).toString(16)}`
+        if (row.hotkey) return say('probe.canHotkey', { vk })
+        if (row.poll) return say('probe.canWatch', { vk })
+        return say('probe.cannotGlobal')
+      }
+
+      // The guided check asks for one named button at a time; a missing button
+      // is the only kind the page cannot see for itself, so this is how the
+      // record gets a "not detected" row in it.
+      const check = probeState.check
+      const checkButtonName = (id) => say(`probe.button.${id}`)
+      const checkMissing = check.results.filter((row) => !row.found && row.skipped !== true)
+      const checkSkipped = check.results.filter((row) => row.skipped === true)
+      const checkDone = !check.running && check.total > 0 && check.results.length >= check.total
+
+      const probeReport = () => {
+        const lines = [
+          `dsh-stt-hant ${PLUGIN_VERSION} · key probe`,
+          `platform=${globalState.platform ?? 'unknown'} · scope=${globalState.enabled ? 'global' : 'page'}`
+            + ` · helper=${globalState.status?.running === true ? `running/${globalState.status?.mode ?? '?'}` : 'stopped'}`
+            + ` · remote-channel=${remoteMic?.hid ? 'hid' : 'none'} · phase=${remoteMic?.phase ?? 'unknown'}`,
+          '',
+          `keys (${probeState.keys.length}):`,
+          ...probeState.keys.map((row) => `  ${row.key} | ${row.code || '—'} | page=${row.page} host=${row.host} remote=${row.remote} | ${probeGlobalLabel(row)}`),
+          '',
+          `events (${probeState.entries.length}):`,
+          ...probeState.entries.map((entry) => `  ${entry.at} [${entry.source}] ${entry.down ? 'down' : 'up'} ${entry.label} · ${entry.detail}`),
+        ]
+        return lines.join('\n')
+      }
+
+      const probeCard = h('section', {
+        className: 'stt-card', id: 'stt-hant-probe', 'aria-labelledby': 'stt-hant-probe-title',
+      },
+        h('div', { className: 'stt-card-head' },
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-probe-title' }, say('probe.title')),
+          h('span', { className: 'stt-card-hint' }, say('probe.hint')),
+        ),
+        h('div', { className: 'stt-row' },
+          StatusPill({
+            tone: probeState.active ? 'accent' : 'muted',
+            children: probeState.active ? say('probe.running') : say('probe.paused'),
+          }),
+          h('span', { className: 'stt-note stt-grow' }, say('probe.how')),
+        ),
+        h('div', { className: 'stt-row' },
+          StatusPill({
+            tone: globalState.status?.running === true ? 'success' : 'muted',
+            children: globalState.status?.running === true ? say('probe.hostOn') : say('probe.hostOff'),
+            hint: say('probe.hostHint'),
+          }),
+          StatusPill({
+            tone: remoteMic?.hid ? 'success' : 'muted',
+            children: remoteMic?.hid ? say('probe.remoteOn') : say('probe.remoteOff'),
+            hint: say('probe.remoteHint'),
+          }),
+          h('span', { className: 'stt-grow' }),
+          h('button', {
+            type: 'button', className: 'stt-btn',
+            disabled: probeState.keys.length === 0 && probeState.entries.length === 0,
+            onClick: () => { keyProbe.clear() },
+          }, say('probe.clear')),
+          h('button', {
+            type: 'button', className: 'stt-btn',
+            disabled: probeState.keys.length === 0 && probeState.entries.length === 0,
+            onClick: () => { void copy('probe', probeReport()) },
+          }, copied === 'probe' ? say('probe.copied') : say('probe.copy')),
+        ),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('probe.check')),
+          h('div', { className: 'stt-setting-body' },
+            check.running
+              ? h('div', { className: 'stt-listening' }, say(
+                check.retry ? 'probe.check.promptRetry' : 'probe.check.prompt',
+                {
+                  button: checkButtonName(check.button),
+                  index: check.index + 1,
+                  total: check.total,
+                },
+              ))
+              : h('p', { className: 'stt-note' }, say(check.results.length > 0 ? 'probe.check.hintAfter' : 'probe.check.hint')),
+            h('div', { className: 'stt-row' },
+              h('button', {
+                type: 'button', className: 'stt-btn',
+                'data-primary': check.results.length === 0 ? 'true' : 'false',
+                disabled: check.running,
+                onClick: () => { keyProbe.startCheck() },
+              }, check.results.length > 0 ? say('probe.check.again') : say('probe.check.start')),
+              check.running
+                ? h('button', { type: 'button', className: 'stt-btn', onClick: () => { keyProbe.skipCheck() } },
+                  say('probe.check.skip'))
+                : null,
+              check.running
+                ? h('button', { type: 'button', className: 'stt-btn', onClick: () => { keyProbe.stopCheck() } },
+                  say('probe.check.stop'))
+                : null,
+            ),
+            // The ATVV helper holds a second BLE connection to the same remote;
+            // while it is looping on a sleeping remote the buttons are less
+            // reliable, which would look like a capture bug.
+            remoteMic?.enabled === true
+              ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('probe.check.quiet'))
+              : null,
+            // The watched candidates: keys Windows never hands to an app. The
+            // page asks the helper to watch them, so a "missing" button can be
+            // told apart from a button the OS keeps to itself.
+            h('p', { className: 'stt-note' }, say('probe.watchNote')),
+            checkDone
+              ? h('p', {
+                className: 'stt-note', 'data-tone': checkMissing.length > 0 ? 'warn' : 'success',
+              }, checkMissing.length > 0
+                ? say('probe.check.missing', {
+                  buttons: checkMissing.map((row) => checkButtonName(row.button)).join(' · '),
+                })
+                : say('probe.check.all'))
+              : null,
+            checkDone && checkSkipped.length > 0
+              ? h('p', { className: 'stt-note' }, say('probe.check.skippedCount', { skipped: checkSkipped.length }))
+              : null,
+            check.results.length === 0
+              ? null
+              : h('div', { className: 'stt-log' }, ...check.results.map((row) => h('div', {
+                key: row.button,
+                className: 'stt-log-row',
+                'data-match': row.found ? 'true' : 'false',
+                'data-tone': row.found || row.skipped ? undefined : 'warn',
+              },
+                h('code', { className: 'stt-code' }, checkButtonName(row.button)),
+                row.found
+                  ? h('span', {}, say('probe.check.found', { key: row.label || row.key || '—' }))
+                  : h('span', {}, say(row.skipped ? 'probe.check.skipped' : 'probe.check.missed')),
+                row.found && row.source ? h('span', {}, say(`probe.source.${row.source}`)) : null,
+              ))),
+          ),
+        ),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('probe.keys')),
+          h('div', { className: 'stt-setting-body' },
+            probeState.keys.length === 0
+              ? h('p', { className: 'stt-note' }, say('probe.empty'))
+              : h('div', { className: 'stt-log' }, ...probeState.keys.map((row) => h('div', {
+                key: row.id, className: 'stt-log-row',
+              },
+                h('code', { className: 'stt-code' }, row.key),
+                h('span', {}, row.code || '—'),
+                h('span', {}, say('probe.counts', { page: row.page, host: row.host, remote: row.remote })),
+                h('span', {}, probeGlobalLabel(row)),
+              ))),
+          ),
+        ),
+        h('div', { className: 'stt-setting' },
+          h('span', { className: 'stt-setting-label' }, say('probe.events')),
+          h('div', { className: 'stt-setting-body' },
+            probeState.entries.length === 0
+              ? h('p', { className: 'stt-note' }, say('probe.noEvents'))
+              : h('div', { className: 'stt-log' }, ...probeState.entries.map((entry) => h('div', {
+                key: entry.id, className: 'stt-log-row',
+              },
+                h('span', { className: 'stt-time' }, entry.at),
+                h('span', {}, say(`probe.source.${entry.source}`)),
+                h('code', { className: 'stt-code' }, `${entry.down ? '↓' : '↑'} ${entry.label || '—'}`),
+                h('span', {}, entry.detail),
+              ))),
+          ),
+        ),
+        h('p', { className: 'stt-note' }, say('probe.missing')),
+      )
+
       const featuresPanel = h('div', {
         className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-use',
         'aria-labelledby': 'stt-hant-tab-use', hidden: tab !== 'use',
@@ -4561,6 +5348,11 @@ window.__ModuleLoader__.load({
         className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-settings',
         'aria-labelledby': 'stt-hant-tab-settings', hidden: tab !== 'settings',
       }, recognizerCard, conversionCard, aboutCard)
+
+      const probePanel = h('div', {
+        className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-probe',
+        'aria-labelledby': 'stt-hant-tab-probe', hidden: tab !== 'probe',
+      }, probeCard)
 
       return h('div', { className: 'stt-root' },
         h(Styles),
@@ -4580,6 +5372,7 @@ window.__ModuleLoader__.load({
             featuresPanel,
             devicesPanel,
             settingsPanel,
+            probePanel,
           ),
         ),
       )
@@ -4645,6 +5438,15 @@ window.__ModuleLoader__.load({
             // exactly like a keyboard key, so a remote binding is not a
             // prerequisite for recording from the microphone.
             const onDown = (event) => {
+              // The key-test area logs every press the window receives, before
+              // any binding looks at it: that is the whole point of the page.
+              keyProbe.record('page', {
+                down: true,
+                key: event.key,
+                code: event.code,
+                label: `${modifierText(event)}${event.key === ' ' ? 'Space' : event.key}`,
+                detail: `${event.code}${event.repeat ? ' · repeat' : ''}`,
+              })
               // The global helper already saw this press and delivered it over
               // the event stream; handling it twice would start and stop the
               // same recording in one keystroke.
@@ -4655,6 +5457,13 @@ window.__ModuleLoader__.load({
               }
             }
             const onUp = (event) => {
+              keyProbe.record('page', {
+                down: false,
+                key: event.key,
+                code: event.code,
+                label: `${modifierText(event)}${event.key === ' ' ? 'Space' : event.key}`,
+                detail: event.code,
+              })
               if (globalKeysOwnInput()) return
               if (recordingKeys.handleUp(event)) {
                 event.preventDefault()

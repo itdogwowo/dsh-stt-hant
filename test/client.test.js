@@ -327,27 +327,29 @@ test('the composer chip moves through recording, recognizing and done without ch
   assert.deepEqual(label(), [text], 'the label still does not change')
 })
 
-test('the console is three areas: features, devices and settings', () => {
+test('the console is four areas: features, devices, settings and the key test', () => {
   const { elements, storage, zh } = mountConsole()
 
-  // Three tabs, one area open at a time, in this order. The inactive areas
+  // Four tabs, one area open at a time, in this order. The inactive areas
   // stay mounted (only `hidden`), so switching tabs loses neither state nor a
-  // fetch already in flight.
+  // fetch already in flight. The key test comes last: it is an activity, not a
+  // setting, so it never sits between the things the user has to configure.
   const tabs = elements.filter((element) => element.props?.role === 'tab')
-  assert.deepEqual(tabs.map((element) => element.children[0]), [zh['tab.use'], zh['tab.devices'], zh['tab.settings']])
-  assert.deepEqual(tabs.map((element) => element.props['aria-selected']), ['true', 'false', 'false'])
+  assert.deepEqual(tabs.map((element) => element.children[0]),
+    [zh['tab.use'], zh['tab.devices'], zh['tab.settings'], zh['tab.probe']])
+  assert.deepEqual(tabs.map((element) => element.props['aria-selected']), ['true', 'false', 'false', 'false'])
   // Roving tabindex: the selected tab is the single tab stop.
-  assert.deepEqual(tabs.map((element) => element.props.tabIndex), [0, -1, -1])
+  assert.deepEqual(tabs.map((element) => element.props.tabIndex), [0, -1, -1, -1])
 
   const panels = elements.filter((element) => element.props?.role === 'tabpanel')
-  assert.equal(panels.length, 3)
-  assert.deepEqual(panels.map((element) => element.props.hidden), [false, true, true])
+  assert.equal(panels.length, 4)
+  assert.deepEqual(panels.map((element) => element.props.hidden), [false, true, true, true])
   assert.deepEqual(tabs.map((element) => element.props['aria-controls']), panels.map((element) => element.props.id),
     'each tab names its panel')
 
   // Each area holds exactly its own cards and nothing from the others.
   const cardsOf = (panel) => panel.children
-    .filter((child) => child?.props?.id && /^stt-hant-(recorder|output|input-priority|device|recognizer|convert)/.test(child.props.id))
+    .filter((child) => child?.props?.id && /^stt-hant-(recorder|output|input-priority|device|recognizer|convert|probe)/.test(child.props.id))
     .map((child) => child.props.id)
   assert.deepEqual(cardsOf(panels[0]), ['stt-hant-recorder', 'stt-hant-output'], 'Features: the recorder and the output')
   assert.deepEqual(cardsOf(panels[1]), ['stt-hant-input-priority', 'stt-hant-device-system', 'stt-hant-device-remote'],
@@ -356,6 +358,7 @@ test('the console is three areas: features, devices and settings', () => {
     'Settings: the recognizer and Traditional output')
   assert.ok(panels[2].children.some((child) => child?.props?.['aria-labelledby'] === 'stt-hant-about-title'),
     'Settings ends with the versions')
+  assert.deepEqual(cardsOf(panels[3]), ['stt-hant-probe'], 'Key test: the one probe card')
 
   // The summary strip answers "what is set up right now" in four nodes, and
   // each one jumps to the area where that thing is *changed*.
@@ -374,9 +377,10 @@ test('a remembered area is restored, and the retired "advanced" tab lands on dev
     .map((element) => element.props.hidden)
   // Most of the old Advanced tab (the remote microphone and its keys) now
   // lives under Devices, so that is where its readers are sent.
-  assert.deepEqual(panelOf('advanced'), [true, false, true])
-  assert.deepEqual(panelOf('settings'), [true, true, false])
-  assert.deepEqual(panelOf('nonsense'), [false, true, true], 'an unknown value falls back to Features')
+  assert.deepEqual(panelOf('advanced'), [true, false, true, true])
+  assert.deepEqual(panelOf('settings'), [true, true, false, true])
+  assert.deepEqual(panelOf('probe'), [true, true, true, false])
+  assert.deepEqual(panelOf('nonsense'), [false, true, true, true], 'an unknown value falls back to Features')
 })
 
 test('the conversion region is chosen by plain-language names', async () => {
@@ -456,7 +460,9 @@ test('every dictionary key is used, and every dynamic family is complete in both
   // their vocabularies are spelled out here. Every one must exist in zh and en.
   const variants = ['s2hk', 's2twp', 's2tw', 's2t']
   const families = [
-    ['tab.', ['use', 'devices', 'settings']],
+    ['tab.', ['use', 'devices', 'settings', 'probe']],
+    ['probe.source.', ['page', 'host', 'remote']],
+    ['probe.button.', ['voice', 'ok', 'up', 'down', 'left', 'right', 'home', 'menu', 'back', 'tv', 'power', 'volumeUp', 'volumeDown']],
     ['summary.', ['mic', 'keys', 'output', 'region']],
     ['output.', ['draft', 'focused', 'clipboard']],
     ['output.hint.', ['draft', 'focused', 'clipboard']],
@@ -547,9 +553,11 @@ test('disposers returned by the registration effects are callable', () => {
  * @param {object} [options.react] - a React stand-in to use instead of the default one.
  * @param {object} [options.audio] - the audio globals of `fakeAudio()`, so a key can record.
  * @param {object} [options.clipboard] - a clipboard stub with `writeText`.
+ * @param {object} [options.documentStub] - extra `document` fields (focus and
+ *   active element), for the tests that care where a paste would land.
  * @returns the plugin factory plus the listeners the page installed.
  */
-function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource, userAgent = '', react, audio, clipboard } = {}) {
+function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchImpl, EventSource, userAgent = '', react, audio, clipboard, documentStub, timers } = {}) {
   let record
   const listeners = new Map()
   const window = {
@@ -559,8 +567,17 @@ function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchIm
       setItem: (name, value) => { storage[name] = String(value) },
       removeItem: (name) => { delete storage[name] },
     },
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    // A test that wants to drive a timeout hands in an array to collect the
+    // pending callbacks; everything else keeps the timer inert.
+    setTimeout: timers
+      ? (fn, ms) => {
+          timers.push({ id: timers.length + 1, fn, ms, cleared: false })
+          return timers.length
+        }
+      : () => 0,
+    clearTimeout: timers
+      ? (id) => { const entry = timers[id - 1]; if (entry) entry.cleared = true }
+      : () => {},
     setInterval: () => 0,
     clearInterval: () => {},
     addEventListener: (type, listener) => {
@@ -571,7 +588,13 @@ function loadSandbox({ storage = {}, speech, reactRecords, reactEffects, fetchIm
   }
   const sandbox = {
     window,
-    document: { visibilityState: 'visible', hidden: false, addEventListener: () => {}, removeEventListener: () => {} },
+    document: {
+      visibilityState: 'visible',
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      ...(documentStub ?? {}),
+    },
     navigator: {
       userAgent,
       mediaDevices: { enumerateDevices: async () => [], getUserMedia: audio?.getUserMedia },
@@ -670,7 +693,7 @@ function hasText(elements, zh, key) {
  * be rendered again after an async update with `render()`. Every request the
  * panel makes is recorded, and `respond(url, body)` decides the JSON reply.
  */
-function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgent, audio, EventSource, fetchImpl: fetchOverride } = {}) {
+function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgent, audio, EventSource, fetchImpl: fetchOverride, timers } = {}) {
   const elements = []
   const requests = []
   const fetchImpl = fetchOverride ?? (async (path, init = {}) => {
@@ -683,7 +706,7 @@ function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgen
     return { ok: true, status: 200, json: async () => respond?.(url, body) ?? {} }
   })
   const sandbox = loadSandbox({
-    storage, speech, reactRecords: elements, reactEffects: true, fetchImpl, userAgent, audio, EventSource,
+    storage, speech, reactRecords: elements, reactEffects: true, fetchImpl, userAgent, audio, EventSource, timers,
     react: createLiveReact(elements),
   })
   const { ctx, state } = createContext(speech)
@@ -698,7 +721,7 @@ function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgen
   render()
   return {
     elements, requests, storage: sandbox.storage, zh: state.dictionaries['stt-hant'].zh,
-    speech, render, listeners: sandbox.listeners,
+    speech, render, listeners: sandbox.listeners, timers,
   }
 }
 
@@ -1154,6 +1177,249 @@ test('a global key from the host stream triggers the same recording path', async
   assert.equal(speech.catalogCalls, baseline + 1, 'the same press is not handled twice')
 })
 
+test('the key-test area logs the window’s keys and keeps the recording keys quiet', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const { elements, zh, render, listeners, requests, speech } = mountConsole({
+    storage: {
+      'dsh-stt-hant.remote.start': JSON.stringify([key]),
+      'dsh-stt-hant.global.keys': '0',
+      'dsh-stt-hant.tab': 'probe',
+    },
+    audio: fakeAudio(),
+    respond: (url) => {
+      if (url.includes('/stt-hant/keys/classify')) {
+        return { platform: 'win32', results: [{ key: 'F9', code: 'F9', hotkey: true, vk: 0x78, poll: false }] }
+      }
+      return {}
+    },
+  })
+  await settle()
+  render()
+  const shows = (text) => elements.some((element) => element.children.includes(text))
+
+  // The remembered area is the probe, so it is already listening.
+  assert.ok(shows(zh['probe.running']), 'the probe is armed while its area is open')
+  assert.ok(shows(zh['probe.empty']), 'nothing has been pressed yet')
+  // Mounting the console refreshes the catalog itself, so count from here.
+  const baseline = speech.catalogCalls
+
+  const press = () => [...(listeners.get('keydown') ?? [])][0]({
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  press()
+  await settle()
+  render()
+  assert.equal(speech.catalogCalls, baseline, 'the test area never starts a recording')
+  assert.ok(!shows(zh['probe.empty']), 'the key is listed')
+  assert.ok(shows('↓ F9'), 'the press is in the live log')
+  assert.equal(requests.filter((row) => row.url.includes('/stt-hant/keys/classify')).length, 1,
+    'the host is asked about the key once')
+  assert.ok(shows(zh['probe.canHotkey'].replace('{vk}', '0x78')), 'and says whether it can go system-wide')
+
+  // Leaving the area gives the recording keys back.
+  const tabs = elements.filter((element) => element.props?.role === 'tab')
+  tabs.find((element) => element.children[0] === zh['tab.use']).props.onClick()
+  await settle()
+  render()
+  assert.ok(shows(zh['probe.paused']))
+  press()
+  await settle()
+  assert.equal(speech.catalogCalls, baseline + 1, 'the same key records again outside the test area')
+})
+
+test('the key-test area has the helper watch the keys Windows never delivers', async () => {
+  const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
+  const timers = []
+  const { requests, elements, zh, render } = mountConsole({
+    storage: {
+      'dsh-stt-hant.remote.start': JSON.stringify([key]),
+      'dsh-stt-hant.global.keys': '1',
+      'dsh-stt-hant.tab': 'probe',
+    },
+    timers,
+    respond: (url) => (url.includes('/stt-hant/keys/')
+      ? { platform: 'win32', running: true, mode: 'hotkeys', recent: [], seq: 0 }
+      : {}),
+  })
+  await settle()
+  render()
+  const binds = () => requests.filter((row) => row.url.includes('/stt-hant/keys/bind'))
+  const watched = () => (binds().at(-1)?.body?.keys ?? []).filter((entry) => String(entry.slot).startsWith('probe:'))
+  assert.deepEqual(watched().map((entry) => entry.key), [
+    'AudioVolumeUp', 'AudioVolumeDown', 'AudioVolumeMute', 'BrowserBack', 'BrowserForward', 'MediaPlayPause',
+  ], 'the probe asks the helper to watch the keys the OS keeps to itself')
+
+  // Leaving the area drops the extra watches: they are a test, not a setting.
+  elements.filter((element) => element.props?.role === 'tab')
+    .find((element) => element.children[0] === zh['tab.use']).props.onClick()
+  const pending = timers.filter((entry) => entry.ms === 150 && !entry.cleared)
+  assert.ok(pending.length > 0, 'a rebind is coalesced on the short timer')
+  for (const entry of pending) { entry.cleared = true; entry.fn() }
+  await settle()
+  assert.equal(watched().length, 0, 'the extra watches are gone outside the test area')
+})
+
+test('the guided check asks for one button at a time, records the answer, and names what never arrived', async () => {
+  const { elements, zh, render, listeners, requests } = mountConsole({
+    storage: { 'dsh-stt-hant.tab': 'probe', 'dsh-stt-hant.global.keys': '0' },
+    respond: (url) => (url.includes('/stt-hant/keys/classify')
+      ? { platform: 'win32', results: [{ key: 'F9', code: 'F9', hotkey: true, vk: 0x78, poll: false }] }
+      : {}),
+  })
+  await settle()
+  render()
+  const shows = (text) => elements.some((element) => element.children.includes(text))
+  const button = (text) => elements.find((element) => element.type === 'button' && element.children.includes(text))
+  const prompt = (id, index) => zh['probe.check.prompt']
+    .replace('{button}', zh[`probe.button.${id}`])
+    .replace('{index}', String(index))
+    .replace('{total}', '13')
+
+  button(zh['probe.check.start']).props.onClick()
+  await settle()
+  render()
+  assert.ok(shows(prompt('voice', 1)), 'the check names the first button to press')
+
+  // One press answers the button that was asked for, and moves on.
+  const down = [...(listeners.get('keydown') ?? [])][0]
+  down({
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await settle()
+  render()
+  assert.ok(shows(zh['probe.check.found'].replace('{key}', 'F9')), 'the answer is recorded with the key it heard')
+  assert.ok(shows(prompt('ok', 2)), 'the next button is asked for')
+
+  // Skipping records a deliberate miss instead of pretending it worked.
+  button(zh['probe.check.skip']).props.onClick()
+  await settle()
+  render()
+  assert.ok(shows(zh['probe.check.skipped']), 'a skipped button is labelled as skipped')
+  assert.ok(shows(prompt('up', 3)), 'the next button in the list is asked for')
+
+  // The check can be stopped half way, and the results stay on screen.
+  button(zh['probe.check.stop']).props.onClick()
+  await settle()
+  render()
+  assert.ok(shows(zh['probe.check.hintAfter']), 'a stopped check says it can be run again')
+  assert.ok(shows(zh['probe.check.found'].replace('{key}', 'F9')), 'the answers survive the stop')
+
+  // Each answer is written to the plugin's log, so a reload keeps the record
+  // and the result can be read back later.
+  const logged = requests.filter((row) => row.url.includes('/stt-hant/telemetry') && row.body?.event === 'probe-check')
+  assert.deepEqual(logged.map((row) => [row.body.button, row.body.found, row.body.key ?? null]), [
+    ['voice', true, 'F9'],
+    ['ok', false, null],
+  ])
+  assert.ok(logged.every((row) => row.body.client === manifest.version || typeof row.body.client === 'string'))
+})
+
+test('the guided check ends by naming the buttons that never answered', async () => {
+  const { elements, zh, render } = mountConsole({
+    storage: { 'dsh-stt-hant.tab': 'probe', 'dsh-stt-hant.global.keys': '0' },
+  })
+  await settle()
+  render()
+  const shows = (text) => elements.some((element) => element.children.includes(text))
+  const button = (text) => elements.find((element) => element.type === 'button' && element.children.includes(text))
+
+  button(zh['probe.check.start']).props.onClick()
+  await settle()
+  render()
+  // Nothing is heard: every button is skipped, which is the "not tested" path.
+  for (let index = 0; index < 13; index += 1) {
+    button(zh['probe.check.skip']).props.onClick()
+    await settle()
+    render()
+  }
+  assert.ok(shows(zh['probe.check.all']), 'with no misses the summary says every button answered')
+  assert.ok(shows(zh['probe.check.skippedCount'].replace('{skipped}', '13')), 'and still reports the skipped ones')
+})
+
+test('the guided check asks twice before calling a button missing', async () => {
+  const timers = []
+  const { elements, zh, render } = mountConsole({
+    storage: { 'dsh-stt-hant.tab': 'probe', 'dsh-stt-hant.global.keys': '0' },
+    timers,
+  })
+  await settle()
+  render()
+  const shows = (text) => elements.some((element) => element.children.includes(text))
+  const button = (text) => elements.find((element) => element.type === 'button' && element.children.includes(text))
+  const prompt = (key, id, index) => zh[key]
+    .replace('{button}', zh[`probe.button.${id}`])
+    .replace('{index}', String(index))
+    .replace('{total}', '13')
+  /** Fire the check's own window timer (only it uses this delay). */
+  const fireWindow = () => {
+    const pending = timers.filter((entry) => entry.ms === 6000 && !entry.cleared)
+    assert.ok(pending.length > 0, 'the check is waiting for a button')
+    for (const entry of pending) { entry.cleared = true; entry.fn() }
+  }
+
+  button(zh['probe.check.start']).props.onClick()
+  await settle()
+  render()
+  assert.ok(shows(prompt('probe.check.prompt', 'voice', 1)))
+
+  // First quiet window: a sleeping remote swallows the waking press, so the
+  // same button is asked again instead of being written off.
+  fireWindow()
+  await settle()
+  render()
+  assert.ok(shows(prompt('probe.check.promptRetry', 'voice', 1)), 'the button is asked a second time')
+  assert.ok(!shows(zh['probe.check.missed']), 'one quiet window is not a verdict')
+
+  // Second quiet window: now it really is missing, and the check moves on.
+  fireWindow()
+  await settle()
+  render()
+  assert.ok(shows(zh['probe.check.missed']), 'the button is recorded as not detected')
+  assert.ok(shows(prompt('probe.check.prompt', 'ok', 2)), 'and the next button is asked for')
+})
+
+test('the key-test area shows what the global helper sees, separately from the window', async () => {
+  const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; sources.push(this) }
+    close() {}
+  }
+  const { elements, zh, render } = mountConsole({
+    storage: {
+      'dsh-stt-hant.remote.start': JSON.stringify([key]),
+      'dsh-stt-hant.global.keys': '1',
+      'dsh-stt-hant.tab': 'probe',
+    },
+    EventSource: FakeEventSource,
+    respond: (url) => (url.includes('/stt-hant/keys/')
+      ? { platform: 'win32', running: true, mode: 'hotkeys', recent: [], seq: 0 }
+      : {}),
+  })
+  await settle()
+  render()
+  const shows = (text) => elements.some((element) => element.children.includes(text))
+  assert.ok(shows(zh['probe.hostOn']), 'the helper is running')
+
+  const stream = sources.find((source) => source.url.includes('/stt-hant/keys/events'))
+  assert.ok(stream, 'the console listens to the helper')
+  stream.onmessage({
+    data: JSON.stringify({
+      platform: 'win32', running: true, mode: 'hotkeys', seq: 2,
+      recent: [{
+        id: 2, kind: 'key', down: true, repeat: false, key: 'F5', code: 'F5', hotkey: 'remote',
+        raw: { vk: 0x74, scan: 0, e0: false, shift: false, ctrl: false, alt: false, meta: false },
+      }],
+    }),
+  })
+  await settle()
+  render()
+  assert.ok(shows('↓ F5 · F5'), 'the helper’s event is in the live log')
+  assert.ok(shows(zh['probe.seenByHost']), 'and the key is marked as seen by the helper')
+})
+
 test('the remote microphone’s own button is offered to the host as a global key', async () => {
   // Right Ctrl is the Xiaomi remote's voice button: a lone modifier, so the host
   // watches it rather than registering a hotkey. The page still has to send it,
@@ -1361,35 +1627,49 @@ test('on macOS an untouched output setting stays on the draft, which injection c
   assert.equal(outputSelect.props.value, 'draft', 'the macOS default does not promise a working injection')
 })
 
-test('an explicit output choice is not overridden by the global-key default', async () => {
+test('a stored draft follows the listening scope: system-wide moves it to the focused window', async () => {
+  // The draft sits behind the window the user is dictating from, so it is not a
+  // destination while the global helper owns the key. The stored pick is not
+  // thrown away: the window-only scope brings it back by itself.
   const key = { key: 'F9', code: 'F9', label: 'F9 · F9' }
-  const storage = {
-    'dsh-stt-hant.remote.start': JSON.stringify([key]),
-    'dsh-stt-hant.output.mode': 'draft',
-  }
-  const elements = []
-  const speech = createSpeech()
-  const { plugin } = loadSandbox({
-    storage,
-    speech,
-    reactRecords: elements,
-    reactEffects: true,
+  const { elements, storage, render } = mountConsole({
+    storage: {
+      'dsh-stt-hant.remote.start': JSON.stringify([key]),
+      'dsh-stt-hant.global.keys': '0',
+      'dsh-stt-hant.output.mode': 'draft',
+    },
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, running: true, recent: [], seq: 0 }) }),
+    respond: (url) => (url.includes('/stt-hant/keys/') ? { running: true, recent: [], seq: 0 } : {}),
   })
-  const { ctx, state } = createContext(speech)
-  ctx.inject = (deps, callback) => {
-    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
-    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
-    return callback({ effect: ctx.effect })
-  }
-  plugin.apply(ctx)
-  const panel = state.slots.find((row) => row.entry?.name === 'main')
-  panel.component({ t: (name) => name })
-  const outputSelect = elements.find(
+  await settle()
+  render()
+  const outputSelect = () => elements.find(
     (element) => element.type === 'select' && element.props.id === 'stt-hant-output-mode',
   )
-  assert.equal(outputSelect.props.value, 'draft', 'the user’s choice wins')
+  const scopeRadios = () => elements.filter(
+    (element) => element.props?.role === 'radio' && element.props['data-group'] === 'scope',
+  )
+  const pickScope = async (value) => {
+    scopeRadios().find((radio) => radio.props['data-value'] === value).props.onClick()
+    await settle()
+    render()
+  }
+
+  assert.equal(outputSelect().props.value, 'draft', 'a window-only key leaves the draft alone')
+
+  // "System-wide" is the gesture behind the report: the key now works in any
+  // window, so the text has to follow the user there.
+  await pickScope('global')
+  assert.equal(outputSelect().props.value, 'focused', 'the text follows the user to the focused window')
+  assert.deepEqual(outputSelect().children.map((option) => option.props.value), ['focused', 'clipboard'],
+    'the draft is not offered while the key is system-wide')
+  assert.equal(storage['dsh-stt-hant.output.mode'], 'draft', 'the stored pick is kept, not overwritten')
+
+  // Back to the window-only scope: the draft is a destination again and the
+  // stored pick is what the console shows.
+  await pickScope('page')
+  assert.equal(outputSelect().props.value, 'draft', 'the stored draft comes back with the scope')
+  assert.deepEqual(outputSelect().children.map((option) => option.props.value), ['draft', 'focused', 'clipboard'])
 })
 
 test('the output is one three-way choice: draft, focused window or clipboard', () => {
@@ -1738,7 +2018,7 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
     repeat: false, target: null, preventDefault() {}, stopPropagation() {},
   }
   /** Press the bound key once to record and again to stop, then report where the text went. */
-  const dictate = async (storage) => {
+  const dictate = async (storage, options = {}) => {
     const delivered = { draft: [], focused: [], clipboard: [] }
     const speech = createSpeech()
     speech.transcribe = async () => ({ ok: true, value: { text: '你好。', audioSeconds: 1, inferenceSeconds: 0 } })
@@ -1748,6 +2028,8 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
       // The composer registers its insertion target in an effect.
       reactEffects: true,
       audio: fakeAudio(),
+      userAgent: options.userAgent,
+      documentStub: options.documentStub,
       clipboard: { writeText: async (text) => { delivered.clipboard.push(text) } },
       fetchImpl: async (path, init = {}) => {
         const url = String(path)
@@ -1766,12 +2048,14 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
       return callback({ effect: ctx.effect })
     }
     plugin.apply(ctx)
-    // The composer must be mounted: it is what gives the "draft" output a
-    // place to insert into (without it the draft falls back to the clipboard).
-    state.slots.find((row) => row.entry?.name === 'conversation.input.left').component({
-      t: (name) => name,
-      inputActions: { captureInsertion: () => 'span', insertText: (text) => { delivered.draft.push(text); return true } },
-    })
+    // The composer gives the "draft" output its place to insert into; without
+    // it a DSH page has nowhere for that destination to land.
+    if (options.composer !== false) {
+      state.slots.find((row) => row.entry?.name === 'conversation.input.left').component({
+        t: (name) => name,
+        inputActions: { captureInsertion: () => 'span', insertText: (text) => { delivered.draft.push(text); return true } },
+      })
+    }
     const onDown = [...(listeners.get('keydown') ?? [])][0]
     onDown(press)
     await settle()
@@ -1779,7 +2063,9 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
     await settle(8)
     return delivered
   }
-  const binding = { 'dsh-stt-hant.remote.start': JSON.stringify([key]) }
+  // The scope is pinned to the window here: these cases are about the delivery
+  // itself, not about the destination following a system-wide key.
+  const binding = { 'dsh-stt-hant.remote.start': JSON.stringify([key]), 'dsh-stt-hant.global.keys': '0' }
 
   // One three-way choice, honoured where the text leaves the plugin.
   assert.deepEqual(
@@ -1803,6 +2089,88 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
     await dictate({ ...binding, 'dsh-stt-hant.record.copy': '1', 'dsh-stt-hant.output.mode': 'focused' }),
     { draft: [], focused: ['你好'], clipboard: [] },
   )
+  // A DSH page without a conversation has no composer to insert into; the text
+  // still has to arrive, so it is pasted into the focused window instead of
+  // being dropped into the clipboard without a word.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'draft' }, {
+      composer: false,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    }),
+    { draft: [], focused: ['你好'], clipboard: [] },
+  )
+  // No composer and no paste helper (macOS): the clipboard is the only place
+  // left, and the notice says so.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'draft' }, { composer: false }),
+    { draft: [], focused: [], clipboard: ['你好'] },
+  )
+  // DSH in front with nothing editable focused means a paste would land
+  // nowhere; the composer draft is the one place that can still show the text.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'focused' }, {
+      documentStub: { hasFocus: () => true, activeElement: { tagName: 'BUTTON', isContentEditable: false } },
+    }),
+    { draft: ['你好'], focused: [], clipboard: [] },
+  )
+  // With a text field focused, the paste is what puts the text at the caret —
+  // in the composer or in any other field of the app.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'focused' }, {
+      documentStub: { hasFocus: () => true, activeElement: { tagName: 'TEXTAREA', disabled: false, readOnly: false } },
+    }),
+    { draft: [], focused: ['你好'], clipboard: [] },
+  )
+})
+
+test('a remote-microphone transcript follows the same destination as the recording keys', async () => {
+  // The remote's own button is held in whatever window the user is in, so its
+  // finished utterance has no more claim on the DSH draft than a key press has.
+  const delivered = { draft: [], focused: [] }
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; sources.push(this) }
+    close() {}
+  }
+  const speech = createSpeech()
+  const { plugin } = loadSandbox({
+    storage: { 'dsh-stt-hant.output.mode': 'draft', 'dsh-stt-hant.global.keys': '0' },
+    speech,
+    reactEffects: true,
+    EventSource: FakeEventSource,
+    fetchImpl: async (path) => ({
+      ok: true,
+      status: 200,
+      json: async () => (String(path).includes('/stt-hant/remote-mic/status')
+        ? { support: 'supported', enabled: true, phase: 'ready', seq: 1 }
+        : {}),
+    }),
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  state.slots.find((row) => row.entry?.name === 'conversation.input.left').component({
+    t: (name) => name,
+    inputActions: { captureInsertion: () => null, insertText: (text) => { delivered.draft.push(text); return true } },
+  })
+  await settle()
+  const stream = sources.find((source) => source.url.includes('/stt-hant/remote-mic/events'))
+  assert.ok(stream, 'the composer control listens to the remote microphone stream')
+  // The first frame only seeds the runtime, so the utterance below is new.
+  stream.onmessage({ data: JSON.stringify({ support: 'supported', enabled: true, phase: 'ready', seq: 1 }) })
+  await settle()
+  stream.onmessage({
+    data: JSON.stringify({
+      support: 'supported', enabled: true, phase: 'ready', seq: 2,
+      transcript: { id: 'utt-1', text: '你好', raw: '你好', audioSeconds: 1 },
+    }),
+  })
+  await settle(8)
+  assert.deepEqual(delivered.draft, ['你好'], 'the remote microphone uses the same destination')
 })
 
 test('the remote microphone card runs scan, bind and enable in one place', async () => {

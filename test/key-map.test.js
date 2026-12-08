@@ -105,6 +105,32 @@ test('a hotkey notification names the same key the page would have seen', () => 
   assert.equal(mapVirtualKey(0x00), null)
 })
 
+test('the remote’s extra buttons — TV and menu — can be global recording keys too', () => {
+  // The key test recorded the remote's TV button as Backquote (key "`") and its
+  // menu button as ContextMenu; both are ordinary Windows keys, so both can be
+  // registered as a hotkey instead of being refused.
+  assert.equal(virtualKeyFor({ key: '`', code: 'Backquote' }), 0xc0)
+  assert.equal(virtualKeyFor({ key: 'ContextMenu', code: 'ContextMenu' }), 0x5d)
+  // A hotkey notification has to name the same thing the page would have seen,
+  // or the binding would never match the event.
+  assert.deepEqual(mapVirtualKey(0xc0), { key: '`', code: 'Backquote' })
+  assert.deepEqual(mapVirtualKey(0x5d), { key: 'ContextMenu', code: 'ContextMenu' })
+})
+
+test('keys the OS keeps for itself are watched by their virtual key', () => {
+  // Windows swallows these before any window sees a keydown, so the page can
+  // never learn them; the helper asks the OS about the one key instead.
+  assert.equal(pollVirtualKeyFor({ key: 'AudioVolumeUp', code: 'AudioVolumeUp' }), 0xaf)
+  assert.equal(pollVirtualKeyFor({ key: 'AudioVolumeDown', code: 'AudioVolumeDown' }), 0xae)
+  assert.equal(pollVirtualKeyFor({ key: 'AudioVolumeMute', code: 'AudioVolumeMute' }), 0xad)
+  assert.equal(pollVirtualKeyFor({ key: 'BrowserBack', code: 'BrowserBack' }), 0xa6)
+  // They are not hotkeys: RegisterHotKey cannot take a media key.
+  assert.equal(virtualKeyFor({ key: 'AudioVolumeUp', code: 'AudioVolumeUp' }), null)
+  // A watched key event comes back named so the stored binding matches it.
+  assert.deepEqual(mapVirtualKey(0xaf), { key: 'AudioVolumeUp', code: 'AudioVolumeUp' })
+  assert.deepEqual(mapVirtualKey(0xa6), { key: 'BrowserBack', code: 'BrowserBack' })
+})
+
 test('macOS: the remote’s right Ctrl keeps its side, from a Carbon key code', () => {
   assert.deepEqual(mapRawKey({ vk: 0x3e, ctrl: true }, 'darwin'), { key: 'Control', code: 'ControlRight' })
   assert.deepEqual(mapRawKey({ vk: 0x3b, ctrl: true }, 'darwin'), { key: 'Control', code: 'ControlLeft' })

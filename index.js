@@ -21,7 +21,7 @@ import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
 import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.20.0'
+export const HOST_VERSION = '0.24.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -569,6 +569,41 @@ export function registerGlobalKeyRoutes(scope, keys, warn, options = {}) {
     }
     if (typeof keys.bind === 'function') keys.bind(registered)
     sendJson(res, 200, { ...keys.status(), ok: true, registered, skipped, hostVersion: HOST_VERSION })
+  })
+
+  // Side-effect-free classification: "could this key become a system-wide
+  // trigger, and if so as a hotkey or as a watched key?" The console's test page
+  // asks for every key it sees, so the answer comes from the same translation
+  // the real binding uses instead of a second copy of the table in the browser.
+  // Nothing is registered here, so a probe can never swallow a key.
+  route('exact', '/stt-hant/keys/classify', async (req, res) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method not allowed' })
+      return
+    }
+    let body = null
+    try {
+      body = await readJsonBody(req, 16 * 1024)
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+      return
+    }
+    const wanted = Array.isArray(body?.keys) ? body.keys.slice(0, 32) : []
+    const results = wanted.map((entry) => {
+      const key = typeof entry?.key === 'string' ? entry.key : ''
+      const code = typeof entry?.code === 'string' ? entry.code : ''
+      const hotkey = virtualKeyFor({ key, code }, platform)
+      const watched = pollVirtualKeyFor({ key, code }, platform)
+      return {
+        key,
+        code,
+        hotkey: hotkey !== null,
+        // The number to register or watch; null means no global path at all.
+        vk: hotkey ?? watched,
+        poll: hotkey === null && watched !== null,
+      }
+    })
+    sendJson(res, 200, { platform, results, hostVersion: HOST_VERSION })
   })
 
   route('exact', '/stt-hant/keys/stop', async (req, res) => {

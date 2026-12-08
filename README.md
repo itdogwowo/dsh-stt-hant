@@ -47,16 +47,18 @@ Bluetooth remote.
   records twice.
 - Client: `sidebar.panellist` entry + `main` panel, using the existing
   `ctx.remote.speech` calls. Plain-JS module factory, no build step. The console
-  has three areas — **Features** (a test recording: which microphone it records
-  from, the record button, the transcript, and one three-way “where the text
-  goes” choice), **Devices** (one input-priority choice — the remote or the
-  system microphone — then the system microphone and the optional remote
-  microphone, each with its own recording key; the system card also holds that
-  key's mode — toggle or push-to-talk — and its listening scope) and
-  **Settings** (the recognizer and its language, one Traditional-output switch
-  with the region picker and the glossary, and the versions). The two
-  microphones never record together: a press opens exactly one of them, and a
-  remote stream cancels a system recording of the same moment.
+  has three setting areas — **Features** (a test recording: which microphone it
+  records from, the record button, the transcript, and one “where the text goes”
+  choice — the draft, the focused window or the clipboard), **Devices** (one
+  input-priority choice — the remote or the system microphone — then the system
+  microphone and the optional remote microphone, each with its own recording
+  key; the system card also holds that key's mode — toggle or push-to-talk — and
+  its listening scope) and **Settings** (the recognizer and its language, one
+  Traditional-output switch with the region picker and the glossary, and the
+  versions) — plus one diagnostic area, **Key test**, which logs every capture
+  path for the remote's buttons. The two microphones never record together: a
+  press opens exactly one of them, and a remote stream cancels a system
+  recording of the same moment.
   A summary strip above the tabs jumps to wherever the microphone, the key, the
   output or the region is changed. Text goes through the Client locale service
   (`stt-hant`, Traditional Chinese + English); colours use `--dsw-alias-*`
@@ -81,11 +83,16 @@ and it works in three situations without any remote at all:
    *recording mode* (toggle, or push to talk) and its *listening scope* (only
    while DSH is focused, or system-wide). The keys record with the selected
    microphone, transcribe, convert to Traditional Chinese and deliver the text
-   to the chosen output (the draft, the focused window or the clipboard). A
-   “stop while recording” key bound by an earlier release keeps working and is
-   listed, folded, under *About these keys*. **Each microphone keeps its own
-   recording key**: the “Remote microphone (ATVV)” card in the same tab has its
-   own row for the remote's microphone. A key belongs to exactly one of them.
+   to the chosen output — the DSH draft, the focused window, or the clipboard.
+   **System-wide owns the destination:** a draft sits behind the window you are
+   dictating from, so while the key is system-wide the text is pasted into
+   whatever you are using (any field inside DSH included) and the draft is not
+   offered; set the scope back to “Only while DSH is focused” and the stored
+   draft returns. A “stop while recording” key bound by an earlier release
+   keeps working and is listed, folded, under *About these keys*.
+   **Each microphone keeps its own recording key**: the “Remote microphone
+   (ATVV)” card in the same tab has its own row for the remote's microphone. A
+   key belongs to exactly one of them.
    **Only one microphone records at a time.** The **Devices** tab's “Input
    priority” card picks which path stays armed — the remote by default, falling
    back to the system microphone when it cannot connect (use whatever is
@@ -107,17 +114,47 @@ and it works in three situations without any remote at all:
    **Change** button that opens the picker under **Devices**. Test injection and
    the timing numbers are folded away under the result.
 
-The console is three areas instead of one long column: **Features** (record a
-sample, read the result, choose where the text goes), **Devices** (the input
-priority, then the system microphone with its key and the optional remote
-microphone) and **Settings**
-(the recognizer, Traditional output with a plain-language region picker and a
-glossary, and the versions). Every idea has exactly one control, in the one
-area that owns it. A summary strip stays above the tabs — microphone →
-recording key → output, plus the region — and each item jumps to the area where
-that thing is *changed*. Folded details keep the long explanations out of the
-way, and the tab choice is remembered (a remembered “advanced” tab from an
-earlier build opens **Devices**).
+The console is three setting areas plus a diagnostic one, instead of one long
+column: **Features** (record a sample, read the result, choose where the text
+goes), **Devices** (the input priority, then the system microphone with its key
+and the optional remote microphone), **Settings** (the recognizer, Traditional
+output with a plain-language region picker and a glossary, and the versions) and
+**Key test** (press every remote button and see which ones the plugin hears).
+Every idea has exactly one control, in the one area that owns it. A summary
+strip stays above the tabs — microphone → recording key → output, plus the
+region — and each item jumps to the area where that thing is *changed*. Folded
+details keep the long explanations out of the way, and the tab choice is
+remembered (a remembered “advanced” tab from an earlier build opens
+**Devices**).
+
+The **Key test** area is an activity, not a setting: while it is open the
+recording keys are paused (a press is logged, never recorded), and it shows the
+three capture paths side by side — what the DSH window receives, what the
+global-key helper reports (only the keys that are bound), and the remote's own
+HID reports where that channel exists (macOS today). For every key it also asks
+the host whether that key could be a system-wide trigger
+(`POST /stt-hant/keys/classify` — it answers, it never registers anything, so
+testing a key cannot swallow it), and **Copy result** puts the whole log on the
+clipboard. A button you pressed that never appears there is exactly the one the
+current capture paths miss.
+
+Because a missing button cannot report itself, the same area runs a **guided
+check**: it asks for one button at a time (Voice → Volume −), moves on as soon
+as any path hears something, and only after a second quiet window records the
+button as *not detected* (a sleeping remote swallows the press that wakes it, so
+one silent window proves nothing). Each answer is appended to
+`~/.dsh/cache/dsh-stt-hant/telemetry-client.jsonl` (`event: "probe-check"`), so
+the record survives a reload and can be read back without trusting the screen.
+While the page is open the helper also watches the keys Windows keeps for itself
+(volume ±, mute, back/forward, play), which is the only way to find out whether
+the OS reports them at all.
+
+That check on an RC003 found the remote's TV button is `Backquote` and its menu
+button is `ContextMenu`; both are now in the key map, so they work as
+system-wide recording keys. The *back* and *volume ±* buttons arrive nowhere —
+Windows keeps the volume keys and nothing reaches an application for them — so
+they are the ones that would need the HID-reading path (the macOS helper already
+reads the remote's own HID reports).
 
 The composer's small control is one fixed chip — a microphone glyph and the
 words “Voice input”. Activity changes only the glyph (a filled red microphone
@@ -167,9 +204,10 @@ list. The plugin therefore ships a small native helper per platform:
 - A compact control in the composer is one fixed “Voice input” chip whose glyph
   alone reports activity — recording, recognizing, inserted, failed — while the
   device and key live in its tooltip and the console. It keeps the remote-mic
-  pipeline alive while you are in a conversation, and inserts the finished
-  transcript into the draft (falling back to the clipboard if the draft
-  changed), so the remote works without opening the console.
+  pipeline alive while you are in a conversation, and delivers the finished
+  transcript to the same destination as the recording keys (the draft, the
+  focused window, or the clipboard, with the same fallbacks), so the remote
+  works without opening the console.
 - The recording keys do not care where the key event came from: a paired
   remote's buttons reach the page as ordinary keyboard events, so the same
   binding records from the keyboard or the remote, with the microphone selected
@@ -251,7 +289,7 @@ node --check client.js
 | `index.js` | Host plugin: config normalization, provider registration |
 | `lib/hant.js` | Simplified → Traditional, code/URL/path protection, glossary |
 | `lib/provider.js` | The `sensevoice-hant` provider |
-| `client.js` | Sidebar console (Features / Devices / Settings areas: test recording, output, microphones and their keys, recognizer, Traditional output) and the composer control |
+| `client.js` | Sidebar console (Features / Devices / Settings / Key test areas: test recording, output, microphones and their keys, recognizer, Traditional output, capture probe) and the composer control |
 | `native/global-key.swift` | macOS global recording-key helper (listen-only event tap) |
 | `native/global-key.cs` | Windows global recording-key helper (RegisterHotKey + modifier polling) |
 | `native/atvv-capture.swift` | macOS ATVV capture helper (CoreBluetooth) |
