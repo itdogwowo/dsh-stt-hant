@@ -765,3 +765,33 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
    helper 的狀態，也不可以刪它的 pid 檔。
 5. **測試要釘住**：並發 start 只 spawn 一次；另一個活宿主時拒絕、不殺它、不改
    它的 pid 檔；自己宿主的殘留會先收掉；`stop()` 不會清走別人的 claim。
+
+## 2026-12-13：寫入焦點欄位之後又貼一次——同一句出現兩次
+
+**症狀**
+
+- 講一句，文字入咗輸入框一次，跟住同一句再出現一次；`telemetry` 的
+  `delivery` 見到 `destination: "focused"`（原生貼上），但框裡面其實已經有字。
+- 或者反過來：DSH 在前景、focus 喺按鈕或者空白位、又冇對話框，貼上貼去
+  冇嘢嘅地方，文字靜靜消失。
+
+**根因**
+
+1. `insertIntoPageField()` 把「寫入失敗」同「冇欄位」混成同一個 `false`。寫入
+   其實已經入咗去，但控件把 value 改寫（React 受控欄位 reformat、或者在
+   contenteditable 的內層節點插入），讀返唔相等就當失敗，於是
+   `deliverTranscript()` 退去原生貼上——貼在同一個框，同一句就變兩次。
+2. 同一個 element 會被寫兩次：`focusedField()` 同 `lastField` 通常係同一格，
+   第一次驗證失敗之後，第二次又寫同一個 element。
+3. DSH 在前景但冇可寫焦點時，原生貼上唔會落到任何地方。
+
+**規則**
+
+1. **寫入結果要分三種**：`written`（驗證成功）、`failed`（試過但未能確認）、
+   `none`（冇欄位）。`failed` 唔可以再叫小幫手貼——文字可能已經喺框裡面。
+2. **同一格只寫一次**：focused 同 `lastField` 係同一個 element 時，唔好再試。
+3. **原生貼上只留給「頁面摸唔到嘅 editable」**（其他 app、或者 iframe 裡面的
+   欄位）。`failed`、或者 DSH 在前景但 focus 唔係可寫控件，就複製到剪貼簿並
+   喺面板寫一行，唔可以靜靜丟字。
+4. **測試要釘住**：一個會 normalize value 的 textarea（寫入成功但讀返唔同）
+   只可以被寫一次，而且唔可以再 POST `/stt-hant/inject`。

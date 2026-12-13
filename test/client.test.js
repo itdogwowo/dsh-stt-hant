@@ -2054,6 +2054,7 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
         return { ok: true, status: 200, json: async () => body }
       },
     })
+    if (typeof options.afterLoad === 'function') options.afterLoad()
     const { ctx, state } = createContext(speech)
     ctx.inject = (deps, callback) => {
       if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
@@ -2148,6 +2149,56 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
     { draft: [], focused: [], clipboard: [] },
   )
   assert.equal(field.value, '你好', 'the transcript is written into the focused textarea')
+
+  // A write the page does not confirm must not be retried through the native
+  // paste: a controlled input that reformats the value can take the text and
+  // still fail the read-back, and pasting would type the same words twice.
+  let writes = 0
+  let stored = ''
+  const normalising = {
+    tagName: 'TEXTAREA',
+    disabled: false,
+    readOnly: false,
+    isContentEditable: false,
+    isConnected: true,
+    get value() { return stored },
+    // Like an editor that appends its own marker: the text is there, but the
+    // value never equals what was written.
+    set value(next) { writes += 1; stored = `${next}\u200b` },
+    focus() {},
+    selectionStart: 0,
+    selectionEnd: 0,
+    setSelectionRange() {},
+    getClientRects: () => [{}],
+  }
+  // The focused field is also the remembered one; a second write to the same
+  // control would append the transcript a second time.
+  let focusin = null
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'focused' }, {
+      documentStub: {
+        hasFocus: () => true,
+        activeElement: normalising,
+        addEventListener: (type, listener) => { if (type === 'focusin') focusin = listener },
+        removeEventListener: () => {},
+      },
+      afterLoad: () => { focusin?.({ target: normalising }) },
+    }),
+    { draft: [], focused: [], clipboard: ['你好'] },
+  )
+  assert.equal(writes, 1, 'the same control is written once, not once per candidate')
+  assert.equal(stored, '你好\u200b', 'the first write did land')
+
+  // DSH in front with nothing editable focused and no composer: a paste would
+  // land nowhere, so the text is copied instead of being typed into this page
+  // a second time.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'focused' }, {
+      composer: false,
+      documentStub: { hasFocus: () => true, activeElement: { tagName: 'BUTTON', isContentEditable: false } },
+    }),
+    { draft: [], focused: [], clipboard: ['你好'] },
+  )
 
   // A disabled box is not a destination: the text must not be dropped into it,
   // and the composer is still the place that can show it.

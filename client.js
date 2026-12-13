@@ -961,22 +961,47 @@ window.__ModuleLoader__.load({
 
     /**
      * Type into the field this page is in: the focused one, else the last one the
-     * user touched. False when DSH is not in front (the text belongs to another
-     * application then) or when there is no field to write into.
+     * user touched.
+     *
+     * `failed` is not the same as `none`. A write can land and still fail the
+     * read-back (a controlled input that normalises or reformats its value), and
+     * the caller must not answer that with a native paste: the words are already
+     * in the box, so pasting would type them a second time. Each element is also
+     * written at most once — the focused field and the remembered field are
+     * often the same control.
      * @param {string} text - the transcript.
-     * @returns {boolean} whether the page itself took the text.
+     * @returns {'written'|'failed'|'none'} written and confirmed, attempted but
+     *   unconfirmed, or no field in reach (DSH not in front, or nothing editable).
      */
     function insertIntoPageField(text) {
-      if (!pageHasFocus()) return false
+      if (!pageHasFocus()) return 'none'
       const focused = focusedField()
-      if (focused !== null && insertIntoField(focused, text)) return true
+      let attempted = false
+      if (focused !== null) {
+        attempted = true
+        if (insertIntoField(focused, text)) return 'written'
+      }
       // Re-check the remembered field now, not when it was focused: a box that
       // went disabled while the answer streamed in would swallow the write and
       // hand the text back on the next render.
       const remembered = editableFrom(lastField)
-      if (remembered !== null && remembered.isConnected !== false && fieldIsVisible(remembered)
-        && insertIntoField(remembered, text)) return true
-      return false
+      if (remembered !== null && remembered !== focused && remembered.isConnected !== false && fieldIsVisible(remembered)) {
+        attempted = true
+        if (insertIntoField(remembered, text)) return 'written'
+      }
+      return attempted ? 'failed' : 'none'
+    }
+
+    /**
+     * Copy instead of typing again; a dropped transcript is never silent. The
+     * notice differs when a write was attempted and could not be confirmed: the
+     * text may already be in the box, so telling the user the page "did not take
+     * it" would invite a duplicate paste.
+     */
+    async function copyTranscript(text, notice = '這個頁面收不到文字：已複製到剪貼簿。') {
+      await navigator.clipboard.writeText(text)
+      setRemoteMicNotice(notice, 'info')
+      return 'clipboard'
     }
 
     /**
@@ -1052,28 +1077,40 @@ window.__ModuleLoader__.load({
         // the field they are typing in. A plugin page (the tavern) has its own
         // box, and a system paste into whatever control the OS happens to focus
         // is how "the key worked but nothing appeared" happens.
-        if (insertIntoPageField(text)) destination = 'field'
-        // An explicit destination: attempt the paste even where the helper is
-        // known to be missing, so the failure names the real reason instead of
-        // quietly downgrading the text to some other place.
-        else if (!focusTakesTyping() && insertQuickText(text)) destination = 'draft'
-        else {
+        const page = insertIntoPageField(text)
+        if (page === 'written') {
+          destination = 'field'
+        } else if (page === 'failed') {
+          // The write may already be in the box; a paste would add it again.
+          destination = await copyTranscript(text, '未能確認文字已寫入欄位：已複製到剪貼簿。')
+        } else if (focusTakesTyping()) {
+          // Nothing was typed and the focus is still an editable this page
+          // cannot reach (another application, or a field behind an iframe).
+          // An explicit destination: attempt the paste even where the helper is
+          // known to be missing, so the failure names the real reason.
           await injectIntoFocusedApp(text)
           destination = 'focused'
+        } else if (insertQuickText(text)) {
+          destination = 'draft'
+        } else {
+          destination = await copyTranscript(text)
         }
       } else if (insertQuickText(text)) {
         destination = 'draft'
-      } else if (insertIntoPageField(text)) {
+      } else {
         // No composer on this page: the field the user is in is the next best
         // place, and the focused control is the last way in before the clipboard.
-        destination = 'field'
-      } else if (canInjectIntoFocusedApp() && focusTakesTyping()) {
-        await injectIntoFocusedApp(text)
-        destination = 'focused'
-      } else {
-        await navigator.clipboard.writeText(text)
-        setRemoteMicNotice('這個頁面收不到文字：已複製到剪貼簿。', 'info')
-        destination = 'clipboard'
+        const page = insertIntoPageField(text)
+        if (page === 'written') {
+          destination = 'field'
+        } else if (page === 'failed') {
+          destination = await copyTranscript(text, '未能確認文字已寫入欄位：已複製到剪貼簿。')
+        } else if (canInjectIntoFocusedApp() && focusTakesTyping()) {
+          await injectIntoFocusedApp(text)
+          destination = 'focused'
+        } else {
+          destination = await copyTranscript(text)
+        }
       }
       reportDelivery(destination, { chars: text.length })
       return destination
