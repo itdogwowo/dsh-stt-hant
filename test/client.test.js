@@ -2135,13 +2135,30 @@ test('a bound key delivers the transcript to the chosen output: draft, focused w
     }),
     { draft: ['你好'], focused: [], clipboard: [] },
   )
-  // With a text field focused, the paste is what puts the text at the caret —
-  // in the composer or in any other field of the app.
+  // With a text field focused, the text goes straight into that field: no
+  // clipboard, no app menu, no Accessibility grant. A plugin page brings its own
+  // box (the tavern's is a controlled React textarea), and a system paste into
+  // whatever the OS happens to focus is how "the key worked but nothing
+  // appeared" happens.
+  const field = { tagName: 'TEXTAREA', disabled: false, readOnly: false, value: '' }
   assert.deepEqual(
     await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'focused' }, {
-      documentStub: { hasFocus: () => true, activeElement: { tagName: 'TEXTAREA', disabled: false, readOnly: false } },
+      documentStub: { hasFocus: () => true, activeElement: field },
     }),
-    { draft: [], focused: ['你好'], clipboard: [] },
+    { draft: [], focused: [], clipboard: [] },
+  )
+  assert.equal(field.value, '你好', 'the transcript is written into the focused textarea')
+
+  // A disabled box is not a destination: the text must not be dropped into it,
+  // and the composer is still the place that can show it.
+  assert.deepEqual(
+    await dictate({ ...binding, 'dsh-stt-hant.output.mode': 'focused' }, {
+      documentStub: {
+        hasFocus: () => true,
+        activeElement: { tagName: 'TEXTAREA', disabled: true, readOnly: false, value: '' },
+      },
+    }),
+    { draft: ['你好'], focused: [], clipboard: [] },
   )
 })
 

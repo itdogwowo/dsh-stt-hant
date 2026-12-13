@@ -15,7 +15,8 @@ import {
 const waitFor = async (predicate, timeoutMs = 6000) => {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
-    if (predicate()) return
+    // Async predicates matter here: several checks are file or process probes.
+    if (await predicate()) return
     await new Promise((resolve) => setTimeout(resolve, 25))
   }
   throw new Error('timed out waiting for condition')
@@ -348,7 +349,10 @@ test('a helper left behind by a dead host is killed when the plugin loads', asyn
 test('a helper owned by a live host is left alone', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-stt-hant-live-'))
   const owned = spawnLongLived()
-  await writeFile(join(dir, 'helper.pid'), JSON.stringify({ pid: owned.pid, hostPid: process.pid, at: Date.now() }))
+  // Another DSH process, not this one: a same-host entry is a leftover of this
+  // host and is reclaimed by the tests below.
+  const otherHost = spawnLongLived()
+  await writeFile(join(dir, 'helper.pid'), JSON.stringify({ pid: owned.pid, hostPid: otherHost.pid, at: Date.now() }))
   let bridge
   try {
     bridge = createIdleBridge(dir)
@@ -357,7 +361,151 @@ test('a helper owned by a live host is left alone', async () => {
     assert.equal(await stat(join(dir, 'helper.pid')).then(() => true, () => false), true)
   } finally {
     try { owned.kill('SIGKILL') } catch { /* already gone */ }
+    try { otherHost.kill('SIGKILL') } catch { /* already gone */ }
     bridge?.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+/** A bridge that starts the fake helper and counts how often it spawned. */
+const createCountingBridge = (dir, helper) => {
+  const spawns = []
+  const bridge = createRemoteMicBridge({
+    platform: 'darwin',
+    cacheDir: dir,
+    spoolDir: join(dir, 'utterances'),
+    provision: async () => helper,
+    spawn: (command, args, options) => {
+      spawns.push({ command, args, options })
+      return nodeSpawn(helper)(command, args, options)
+    },
+    execFile: nodeExecFile(helper),
+  })
+  return { bridge, spawns }
+}
+
+test('concurrent starts share one attempt and spawn one helper', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-stt-hant-once-'))
+  const helper = await createFakeHelper(dir)
+  const { bridge, spawns } = createCountingBridge(dir, helper)
+  try {
+    await bridge.bind({ serial: 'SN1', vendorId: 10007, productId: 12984 })
+    // Boot auto-connect, the panel's auto-start and an enable route can all call
+    // this in the same tick; only one of them may reach the spawn.
+    const snapshots = await Promise.all([bridge.start(), bridge.start(), bridge.start()])
+    assert.equal(spawns.length, 1)
+    assert.equal(snapshots.length, 3)
+    await waitFor(() => bridge.status().phase === 'ready')
+    bridge.stop()
+  } finally {
+    bridge.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("another live DSH's helper is never joined by a second one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-stt-hant-owned-'))
+  const helper = await createFakeHelper(dir)
+  const owner = spawnLongLived()
+  const otherHost = spawnLongLived()
+  const lockPath = join(dir, 'helper.pid')
+  await writeFile(lockPath, JSON.stringify({ pid: owner.pid, hostPid: otherHost.pid, at: Date.now() }))
+  const { bridge, spawns } = createCountingBridge(dir, helper)
+  try {
+    await bridge.bind({ serial: 'SN1', vendorId: 10007, productId: 12984 })
+    await assert.rejects(bridge.start(), /另一個 DSH/)
+    assert.equal(spawns.length, 0)
+    // The refusal must not steal the other instance's helper or its claim.
+    assert.equal(alive(owner.pid), true)
+    assert.equal(JSON.parse(await readFile(lockPath, 'utf8')).pid, owner.pid)
+    assert.equal(bridge.status().phase, 'error')
+    // Stopping this bridge must leave the other instance's pid file in place.
+    bridge.stop()
+    assert.equal(await stat(lockPath).then(() => true, () => false), true)
+    assert.equal(alive(owner.pid), true)
+  } finally {
+    bridge.dispose()
+    try { owner.kill('SIGKILL') } catch { /* already gone */ }
+    try { otherHost.kill('SIGKILL') } catch { /* already gone */ }
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("this host's own leftover helper is taken down before the new one starts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-stt-hant-reclaim-'))
+  const helper = await createFakeHelper(dir)
+  const leftover = spawnLongLived()
+  const lockPath = join(dir, 'helper.pid')
+  const { bridge, spawns } = createCountingBridge(dir, helper)
+  try {
+    // Written after construction, so only `start()` can be the one that cleans.
+    await writeFile(lockPath, JSON.stringify({ pid: leftover.pid, hostPid: process.pid, at: Date.now() }))
+    await bridge.bind({ serial: 'SN1', vendorId: 10007, productId: 12984 })
+    await bridge.start()
+    await waitFor(() => !alive(leftover.pid))
+    assert.equal(spawns.length, 1)
+    const lock = JSON.parse(await readFile(lockPath, 'utf8'))
+    assert.notEqual(lock.pid, leftover.pid)
+  } finally {
+    bridge.dispose()
+    try { leftover.kill('SIGKILL') } catch { /* already gone */ }
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a start requested while a stop aborts the first attempt still starts once', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-stt-hant-restart-'))
+  const helper = await createFakeHelper(dir)
+  const spawns = []
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const bridge = createRemoteMicBridge({
+    platform: 'darwin',
+    cacheDir: dir,
+    spoolDir: join(dir, 'utterances'),
+    // Hold the first attempt inside provisioning, so a stop() can land in the
+    // middle of it — the slow first-use compile in real life.
+    provision: async () => { await gate; return helper },
+    spawn: (command, args, options) => {
+      spawns.push(command)
+      return nodeSpawn(helper)(command, args, options)
+    },
+    execFile: nodeExecFile(helper),
+  })
+  try {
+    await bridge.bind({ serial: 'SN1', vendorId: 10007, productId: 12984 })
+    const first = bridge.start()
+    await waitFor(() => bridge.status().phase === 'provisioning')
+    bridge.stop()
+    const second = bridge.start()
+    release()
+    await first
+    await second
+    await waitFor(() => bridge.status().phase === 'ready')
+    assert.equal(spawns.length, 1)
+    bridge.stop()
+  } finally {
+    bridge.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a stop in the same tick as a start does not wedge the next start', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-stt-hant-same-tick-'))
+  const helper = await createFakeHelper(dir)
+  const { bridge, spawns } = createCountingBridge(dir, helper)
+  try {
+    await bridge.bind({ serial: 'SN1', vendorId: 10007, productId: 12984 })
+    const first = bridge.start()
+    bridge.stop()
+    const second = bridge.start()
+    await first
+    await second
+    await waitFor(() => bridge.status().phase === 'ready')
+    assert.equal(spawns.length, 1)
+    bridge.stop()
+  } finally {
+    bridge.dispose()
     await rm(dir, { recursive: true, force: true })
   }
 })

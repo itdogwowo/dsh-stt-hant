@@ -838,42 +838,245 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** One text control the page could type into, or null for anything else. */
+    function editableFrom(node) {
+      if (node === null || node === undefined || typeof node !== 'object') return null
+      const tag = String(node.tagName ?? '').toLowerCase()
+      if (tag === 'textarea' || tag === 'input') {
+        if (tag === 'input' && NON_TEXT_INPUTS.includes(String(node.type ?? 'text').toLowerCase())) return null
+        return node.disabled === true || node.readOnly === true ? null : node
+      }
+      return node.isContentEditable === true ? node : null
+    }
+
+    /**
+     * The field the page is typing into right now, seen through shadow roots.
+     * `document.activeElement` stops at a shadow host, and a plugin page may
+     * keep its composer inside one, so the walk continues into `shadowRoot`.
+     * @returns {Element|null} the control, or null when the focus is not text.
+     */
+    function focusedField() {
+      try {
+        if (typeof document === 'undefined') return null
+        let node = document.activeElement
+        for (let depth = 0; node && depth < 5; depth += 1) {
+          const shadow = node.shadowRoot
+          if (!shadow || !shadow.activeElement) break
+          node = shadow.activeElement
+        }
+        return editableFrom(node)
+      } catch {
+        return null
+      }
+    }
+
+    // The last field the page focused. A plugin page (the tavern is one) replaces
+    // the conversation area, and clicking its card, list, or a button takes the
+    // focus off the box; without this the transcript would fall into a composer
+    // that is not on screen. A field that left the document is not a target.
+    let lastField = null
+    try {
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('focusin', (event) => {
+          const field = editableFrom(event?.target)
+          if (field !== null) lastField = field
+        }, true)
+      }
+    } catch { /* a page without focus events still has the focused-field path */ }
+
+    /** True when DSH itself is the frontmost window. */
+    function pageHasFocus() {
+      try {
+        return typeof document !== 'undefined' && document.hasFocus() === true
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * Write text straight into one text control, the way the browser itself would.
+     *
+     * A system paste needs the window, the app menu, the Accessibility grant and
+     * a writable clipboard to line up. On a plugin page any of those can be off,
+     * and the failure is silent — the helper reports success because it did post
+     * the chord. Writing into the element the user is in has none of those
+     * steps, and the value is read back so a controlled input that rejects the
+     * write is detected instead of being reported as delivered.
+     * @param {Element|null} field - target control from focusedField/lastField.
+     * @param {string} text - the transcript.
+     * @returns {boolean} whether the text is really in the control now.
+     */
+    function insertIntoField(field, text) {
+      if (field === null || field === undefined || typeof text !== 'string') return false
+      try {
+        if (typeof field.focus === 'function') field.focus({ preventScroll: true })
+        if (field.isContentEditable === true) {
+          // Rich editors keep their own model, so the browser's own insertion
+          // command is the one that lands as an edit rather than as stray DOM.
+          const before = String(field.textContent ?? '')
+          if (typeof document.execCommand === 'function'
+            && document.execCommand('insertText', false, text) === true
+            && String(field.textContent ?? '') !== before) return true
+          return false
+        }
+        const before = String(field.value ?? '')
+        const start = Number.isInteger(field.selectionStart) ? field.selectionStart : before.length
+        const end = Number.isInteger(field.selectionEnd) ? field.selectionEnd : start
+        const next = before.slice(0, start) + text + before.slice(end)
+        if (next === before) return false
+        // The prototype's setter keeps React's value tracker unaware, which is
+        // exactly what makes its onChange fire for the new text.
+        const proto = Object.getPrototypeOf(field)
+        const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set
+        if (typeof setter === 'function') setter.call(field, next)
+        else field.value = next
+        if (typeof field.setSelectionRange === 'function') {
+          try { field.setSelectionRange(start + text.length, start + text.length) } catch { /* not a text control */ }
+        }
+        if (typeof Event === 'function' && typeof field.dispatchEvent === 'function') {
+          field.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        return String(field.value ?? '') === next
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * True when a control is on screen. A composer left mounted behind a plugin
+     * page has no boxes, and writing there is the silent loss this whole path
+     * exists to avoid.
+     * @param {Element|null} field - candidate control.
+     * @returns {boolean} whether it can be seen.
+     */
+    function fieldIsVisible(field) {
+      try {
+        if (field === null || field === undefined) return false
+        if (typeof field.getClientRects === 'function') return field.getClientRects().length > 0
+        return true
+      } catch {
+        return true
+      }
+    }
+
+    /**
+     * Type into the field this page is in: the focused one, else the last one the
+     * user touched. False when DSH is not in front (the text belongs to another
+     * application then) or when there is no field to write into.
+     * @param {string} text - the transcript.
+     * @returns {boolean} whether the page itself took the text.
+     */
+    function insertIntoPageField(text) {
+      if (!pageHasFocus()) return false
+      const focused = focusedField()
+      if (focused !== null && insertIntoField(focused, text)) return true
+      // Re-check the remembered field now, not when it was focused: a box that
+      // went disabled while the answer streamed in would swallow the write and
+      // hand the text back on the next render.
+      const remembered = editableFrom(lastField)
+      if (remembered !== null && remembered.isConnected !== false && fieldIsVisible(remembered)
+        && insertIntoField(remembered, text)) return true
+      return false
+    }
+
+    /**
+     * One line per delivery, into the same diagnostics log the phases go to.
+     *
+     * "The key worked but nothing appeared" has three different causes — no
+     * field in reach, a field that is not on screen, or a controlled input that
+     * took the write and threw it away — and they look identical from the panel.
+     * The destination and the element it landed in separate them in one run.
+     * @param {string} destination - where deliverTranscript decided the text went.
+     * @param {object} [extra] - anything else worth pinning to the same line.
+     */
+    function reportDelivery(destination, extra = {}) {
+      try {
+        if (typeof fetch !== 'function') return
+        void fetch('/stt-hant/telemetry', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            event: 'delivery',
+            destination,
+            mode: outputMode.mode,
+            focusedWindow: pageHasFocus(),
+            active: describeField(focusedField()),
+            last: describeField(lastField),
+            ...extra,
+          }),
+        }).catch(() => {})
+      } catch { /* diagnostics must never break a delivery */ }
+    }
+
+    /**
+     * The bits of a text control that tell one destination from another.
+     * @param {Element|null} field - control the transcript was aimed at.
+     * @returns {object|null} tag, aria-label and state, or null.
+     */
+    function describeField(field) {
+      if (field === null || field === undefined || typeof field !== 'object') return null
+      let label = ''
+      try {
+        label = String(field.getAttribute?.('aria-label') ?? '').slice(0, 40)
+      } catch { /* not a DOM element */ }
+      return {
+        tag: String(field.tagName ?? '').toLowerCase() || null,
+        label,
+        disabled: field.disabled === true,
+        visible: fieldIsVisible(field),
+      }
+    }
+
     /**
      * Put one finished transcript where the user actually is.
      *
-     * `focused` pastes into whatever control has the focus, through the host's
-     * native helper; `draft` inserts through the composer; `clipboard` copies.
+     * `focused` writes into the field the DSH page is in — the composer, a plugin
+     * page's own box — and only falls back to the host's native paste when no
+     * field is in reach; `draft` inserts through the composer; `clipboard` copies.
      * Every destination can be unavailable — the helper may not exist on this
      * platform (or lack the macOS grant), and a DSH page without a conversation
      * has no composer — so the fallbacks below keep a finished transcript from
      * disappearing. The previous version copied it to the clipboard without a
      * word, which reads exactly like "the key did nothing".
      * @param {string} text - the converted transcript.
-     * @returns {Promise<'draft'|'focused'|'clipboard'>} where the text really went.
+     * @returns {Promise<'field'|'draft'|'focused'|'clipboard'>} where the text really went.
      */
     async function deliverTranscript(text) {
       if (typeof text !== 'string' || text.trim() === '') throw new Error('沒有可注入的文字')
+      let destination
       if (outputMode.mode === 'clipboard') {
         await navigator.clipboard.writeText(text)
-        return 'clipboard'
-      }
-      if (outputMode.mode === 'focused') {
+        destination = 'clipboard'
+      } else if (outputMode.mode === 'focused') {
+        // DSH in front: the user is looking at this page, so the text belongs in
+        // the field they are typing in. A plugin page (the tavern) has its own
+        // box, and a system paste into whatever control the OS happens to focus
+        // is how "the key worked but nothing appeared" happens.
+        if (insertIntoPageField(text)) destination = 'field'
         // An explicit destination: attempt the paste even where the helper is
         // known to be missing, so the failure names the real reason instead of
         // quietly downgrading the text to some other place.
-        if (!focusTakesTyping() && insertQuickText(text)) return 'draft'
+        else if (!focusTakesTyping() && insertQuickText(text)) destination = 'draft'
+        else {
+          await injectIntoFocusedApp(text)
+          destination = 'focused'
+        }
+      } else if (insertQuickText(text)) {
+        destination = 'draft'
+      } else if (insertIntoPageField(text)) {
+        // No composer on this page: the field the user is in is the next best
+        // place, and the focused control is the last way in before the clipboard.
+        destination = 'field'
+      } else if (canInjectIntoFocusedApp() && focusTakesTyping()) {
         await injectIntoFocusedApp(text)
-        return 'focused'
+        destination = 'focused'
+      } else {
+        await navigator.clipboard.writeText(text)
+        setRemoteMicNotice('這個頁面收不到文字：已複製到剪貼簿。', 'info')
+        destination = 'clipboard'
       }
-      if (insertQuickText(text)) return 'draft'
-      // No composer on this page: the focused control is the only other way in.
-      if (canInjectIntoFocusedApp() && focusTakesTyping()) {
-        await injectIntoFocusedApp(text)
-        return 'focused'
-      }
-      await navigator.clipboard.writeText(text)
-      setRemoteMicNotice('這個頁面收不到文字：已複製到剪貼簿。', 'info')
-      return 'clipboard'
+      reportDelivery(destination, { chars: text.length })
+      return destination
     }
 
     /**
