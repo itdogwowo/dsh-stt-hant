@@ -2312,6 +2312,41 @@ test('the remote microphone card runs scan, bind and enable in one place', async
   )
 })
 
+test('opening the console keeps the microphone warm and recording reuses the stream', async () => {
+  const audio = fakeAudio()
+  let acquisitions = 0
+  const acquire = audio.getUserMedia
+  audio.getUserMedia = async (...args) => { acquisitions += 1; return acquire(...args) }
+  const speech = createSpeech()
+  speech.transcribe = async () => ({ ok: true, value: { text: '你好。', audioSeconds: 1, inferenceSeconds: 0 } })
+  const { elements, render, zh } = mountConsole({
+    speech,
+    audio,
+    respond: (url) => (String(url).includes('/stt-hant/convert') ? { text: '你好。' } : {}),
+  })
+  await settle(8)
+  render()
+  assert.equal(acquisitions, 1, 'opening the console acquires the microphone once')
+
+  const button = (label) => elements.find((element) => element.type === 'button' && element.children.includes(label))
+  button(zh['record.start']).props.onClick()
+  await settle(12)
+  render()
+  assert.ok(button(zh['record.stop']), 'the recorder reached recording')
+  assert.equal(acquisitions, 1, 'starting a recording reused the warm stream instead of calling getUserMedia')
+
+  button(zh['record.stop']).props.onClick()
+  await settle(20)
+  render()
+  assert.ok(button(zh['record.start']), 'the result is done and the button can start again')
+
+  button(zh['record.start']).props.onClick()
+  await settle(12)
+  render()
+  assert.ok(button(zh['record.stop']), 'the second recording is running')
+  assert.equal(acquisitions, 1, 'stopping a recording does not stop the kept microphone stream')
+})
+
 test('every stt- class the components use is defined in the stylesheet', () => {
   // Tolerate CRLF: a Windows checkout (core.autocrlf=true) keeps the source's
   // line endings, and the template literal still ends with a newline.

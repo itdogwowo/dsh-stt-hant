@@ -8,6 +8,7 @@ import {
   createRemoteMicBridge,
   defaultBinaryName,
   defaultSourceFor,
+  isUtteranceId,
   provisionHelper,
   supportFor,
 } from '../lib/native-bridge.js'
@@ -27,7 +28,7 @@ const waitFor = async (predicate, timeoutMs = 6000) => {
  * Returns the script path; the spawn/execFile wrappers below run it through the
  * current Node binary so the test works on Windows too (no shebang, no chmod).
  */
-async function createFakeHelper(dir) {
+async function createFakeHelper(dir, utteranceName = 'utt-1700000000000-001.wav') {
   const script = join(dir, 'fake-helper.mjs')
   await writeFile(script, `
 const args = process.argv.slice(2)
@@ -41,7 +42,7 @@ send({ event: 'state', state: 'bluetooth-ready' })
 send({ event: 'ready', name: 'Fake Remote', model: 'RC003', peripheralId: 'TEST-ID' })
 setTimeout(() => {
   send({ event: 'voice-start' })
-  send({ event: 'voice-stop', path: out + '/utt-1700000000000-001.wav', seconds: 1.25, frames: 20000 })
+  send({ event: 'voice-stop', path: out + '/${utteranceName}', seconds: 1.25, frames: 20000 })
 }, 40)
 process.stdin.resume()
 process.stdin.on('end', () => process.exit(0))
@@ -151,6 +152,54 @@ test('the manager spawns the helper, follows its events, and spools utterances',
     bridge.dispose()
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('a legacy negative-timestamp utterance name is accepted instead of silently dropped', async () => {
+  // macOS before 0.27 formatted the millisecond stamp with %d, so once the sign
+  // bit was set the file name became e.g. utt--002072035026-066.wav. The audio
+  // was complete, but a host that only accepted the 13-digit shape ignored the
+  // whole voice-stop message: recording worked, no text ever appeared.
+  const legacy = 'utt--002072035026-066.wav'
+  assert.equal(isUtteranceId(legacy), true)
+  assert.equal(isUtteranceId('utt-1700000000000-001.wav'), true)
+  assert.equal(isUtteranceId('../secret.wav'), false)
+
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-stt-hant-legacy-'))
+  const helper = await createFakeHelper(dir, legacy)
+  const spoolDir = join(dir, 'utterances')
+  await mkdir(spoolDir, { recursive: true })
+  const wav = Buffer.from('RIFFlegacyWAVEfmt fake')
+  await writeFile(join(spoolDir, legacy), wav)
+  const hooked = []
+  const bridge = createRemoteMicBridge({
+    platform: 'darwin',
+    cacheDir: dir,
+    spoolDir,
+    provision: async () => helper,
+    spawn: nodeSpawn(helper),
+    execFile: nodeExecFile(helper),
+    onUtterance: async ({ id }) => { hooked.push(id) },
+  })
+  try {
+    const devices = await bridge.listDevices()
+    await bridge.bind({ ...devices[0] })
+    await bridge.start()
+    await waitFor(() => hooked.length === 1)
+    assert.deepEqual(hooked, [legacy])
+    assert.equal(bridge.status().utterances[0].id, legacy)
+    assert.deepEqual(await bridge.readUtterance(legacy), wav)
+  } finally {
+    bridge.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the macOS helper writes 13-digit timestamps with the 64-bit format', async () => {
+  // %d reads only 32 bits of the 64-bit epoch-millisecond stamp; the resulting
+  // negative name was the bug behind "recording works, no text appears".
+  const source = await readFile(defaultSourceFor('darwin'), 'utf8')
+  assert.match(source, /utt-%013lld-%03d\.wav/)
+  assert.doesNotMatch(source, /utt-%013d-%03d\.wav/)
 })
 
 test('a sandboxed helper can hand the WAV back inline', async () => {

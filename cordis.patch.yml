@@ -17,5 +17,9 @@
     # Short push-to-talk clips were being dropped by VAD (37/342 empty).
     vadThreshold: 0.4
     minSpeechSeconds: 0.15
-    minSilenceSeconds: 0.3
+    # One button press is one utterance: do not split it at a short pause.
+    # 0.3 s cut mid-sentence and lost words at the join ("同步的" was gone in
+    # one recording, "誤會" in another). Five seconds still trims leading and
+    # trailing silence, and the 30 s max-segment guard remains as the bound.
+    minSilenceSeconds: 5
     vadOnsetPaddingSeconds: 0.5

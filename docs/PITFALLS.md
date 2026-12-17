@@ -795,3 +795,90 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
    喺面板寫一行，唔可以靜靜丟字。
 4. **測試要釘住**：一個會 normalize value 的 textarea（寫入成功但讀返唔同）
    只可以被寫一次，而且唔可以再 POST `/stt-hant/inject`。
+
+## 2026-12-17：遙控器「開到錄音冇文字」——Swift `%d` 截成 32-bit，檔名變負數
+
+**症狀**
+
+- 按住遙控器語音鍵，狀態由 `voice-start` → `recording` → `ready`，`utterances/`
+  亦寫咗新 WAV，但完完全全冇文字；`telemetry.jsonl` 亦冇新紀錄。
+- 新檔案名係 `utt--002072035026-066.wav`（`utt-` 之後有兩個連字符）。
+- 之前一直正常，係某個時間之後所有遙控器錄音都中招，重啟 DSH 都一樣。
+
+**根因**
+
+1. `native/atvv-capture.swift` 用
+   `String(format: "utt-%013d-%03d.wav", stamp, utteranceIndex % 1000)`，而
+   `stamp` 係 `Int` 的 64-bit epoch 毫秒。`%d` 只讀 32-bit：低位 32 位的
+   最高位一旦係 1，`%013d` 就印成負數。Windows 的 C# 用 `long` +
+   `ToString("D13")`，所以冇事。
+2. 宿主 `UTTERANCE_ID` 只接受 `/^utt-\d{13}-\d{3}\.wav$/`。`voice-stop` 的
+   `if (UTTERANCE_ID.test(id))` 唔成立就成段跳過：唔入 `state.utterances`、
+   唔叫 `onUtterance`、冇 error；只有 `lastLog` 一行唔起眼嘅 `voice-stop`。
+   介面只靠 helper 的 `voice-start`/`voice-stop` 照樣變成 recording→ready，
+   所以睇落「錄到音但冇字」。
+3. 同一個 `%d` 問題可以每隔一段時間翻一次（低位 32-bit 的時間值會再過
+   2^31）；所以之前「有時得、有時唔得」唔係 VAD，係檔名啱啱好未變負數。
+
+**規則**
+
+1. epoch 毫秒係 64-bit：用 `Int64` 加 `%013lld`。唔可以用 `%d` 讀 `Int`。
+2. 宿主驗名要接受舊 helper 寫落的 `utt--<12位>-<3位>.wav`（檔案本身係完整
+   錄音）；`isUtteranceId()` 同時接受新舊形狀，`/stt-hant/recognize` 亦用
+   同一個判別。唔好因為名唔符合新格式就靜靜丟；唔合格的名字要留
+   `voice-stop ignored` 診斷（已加）。
+3. 回歸測試：`isUtteranceId()` 接受負時間戳名、Fake helper 出負名時
+   `onUtterance` 真係會收到、`/recognize` 接受舊 id，以及 Swift 來源要用
+   `%013lld` 而唔係 `%013d`。
+
+## 2026-12-17：22 秒錄音少咗「同步的」——0.3 秒 VAD 分句切走字
+
+**症狀**
+
+- 一次按住遙控器講 22 秒，出嚟變成「效果器。 模式是。 補的他。 的延遲…」，
+  中間講嘅「模式是同步的」少咗「同步的」；另一段 16 秒錄音冇咗「誤會」。
+- 短句「測試一二三」有時變「他0月以上」或者隻字都冇；長句偶爾最後幾個字
+  唔見咗。
+
+**根因**
+
+1. 上游 `sensevoice-local` 對每個 WAV 都跑 Silero VAD，用
+   `minSilenceSeconds` 分句後逐段推論。之前 bundle patch 係 0.3 秒：正常
+   說話停頓就切，段與段之間冇上文下理，交界位的字會被丟或者認錯。
+2. 用同一段 WAV 重跑證明：原本 5.3 秒「畫面應該和」、22 秒「模式是同步的」
+   分成 7 段時都少字；`minSilenceSeconds: 5` 之後全段一個 segment，文字
+   完整、連貫。呢件事同「`recording` 狀態好快」係兩回事。
+3. 按鈕由 `STREAM_START` 到 `STREAM_STOP` 已經界定咗一句；一次按壓一個
+   WAV 就係完整錄音，唔應該再靠停頓分句。
+
+**規則**
+
+1. **按鈕等於一句**：一個 `voice-stop` → 一個 WAV → 一次 `transcribe`；
+   唔好再因為 0.3 秒停頓分開。
+2. `cordis.patch.yml` 的 `minSilenceSeconds: 5`（30 秒 `segmentSeconds`
+   上限保留）。要改 VAD 設定，先拿同一批 WAV 對比完整音訊解碼，確認冇少字。
+3. 回歸：`test/cordis-patch.test.js` 固定 `minSilenceSeconds >= 2` 同
+   `idleTimeoutMs: 0`。錄音檔可以用 `~/.dsh/cache/dsh-stt-hant/utterances/`
+   的 WAV 重跑（`ctx.speechToText.transcribe` 或本機 SenseVoice）驗證。
+
+## 2026-12-17：「開始錄音」要等麥克風——重構丟了 warm stream
+
+**症狀**
+
+- 每次按「開始錄音」都要等一段時間先開始收音（權限和裝置獲取）。
+
+**根因**
+
+- `Recording.warmStream` 由第一版就有，但 12 月 1 日「沒有遙控器也能用」的
+  重構把 `warmHotkeyStream()` 的啟用位刪掉，`warmStream` 之後一直係 null，
+  每次 `preview()` 都重新 call `getUserMedia`。
+- 同一個重構之後，`stop()` 每次都會 `track.stop()`，即使有 warm stream 都
+  會被殺。
+
+**規則**
+
+1. 取得成功的 stream 要留住（按 deviceId）；`stop()`／`release()` 唔可以停
+   加共用中的 track。
+2. 面板開啟時（已獲權限）或已有錄音鍵時先 warm；換 device 要放掉舊串流。
+3. 回歸：panel 開一次只 call 一次 `getUserMedia`；第一次、第二次按「開始錄音」
+   都唔再 call；`stop` 之後 stream 仲活著。

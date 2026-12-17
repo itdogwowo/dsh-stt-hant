@@ -15,13 +15,13 @@ import { resolveVariant } from './lib/hant.js'
 import { createConvertSettings } from './lib/convert-settings.js'
 import { createHantProvider } from './lib/provider.js'
 import { selfRejection } from './lib/http-fence.js'
-import { createRemoteMicBridge, defaultCacheDir } from './lib/native-bridge.js'
+import { createRemoteMicBridge, defaultCacheDir, isUtteranceId } from './lib/native-bridge.js'
 import { createTextinBridge } from './lib/textin-bridge.js'
 import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
 import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.26.0'
+export const HOST_VERSION = '0.27.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -300,7 +300,7 @@ export function registerRemoteMicRoutes(scope, bridge, warn, model, recognize, t
     }
     const body = await readJsonBody(req)
     const id = typeof body?.id === 'string' ? body.id : ''
-    if (!/^utt-\d{13}-\d{3}\.wav$/.test(id)) {
+    if (!isUtteranceId(id)) {
       sendJson(res, 400, { error: 'invalid utterance id' })
       return
     }

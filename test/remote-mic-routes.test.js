@@ -161,6 +161,11 @@ test('recognize takes one utterance id and answers text plus timings', async () 
   assert.equal(ok.code, 200)
   assert.equal(JSON.parse(ok.body).text, '繁體')
 
+  // A file written by the pre-0.27 macOS helper has a negative stamp; its
+  // bytes are whole, so the route must accept the name too.
+  const legacy = await call(route, { method: 'POST', body: { id: 'utt--002072035026-066.wav' } })
+  assert.equal(legacy.code, 200)
+
   const bad = await call(route, { method: 'POST', body: { id: '../etc/passwd' } })
   assert.equal(bad.code, 400)
 

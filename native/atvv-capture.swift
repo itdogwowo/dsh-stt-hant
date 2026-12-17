@@ -519,8 +519,13 @@ final class ATVVCapture: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
             return
         }
         utteranceIndex += 1
-        let stamp = Int(Date().timeIntervalSince1970 * 1000)
-        let name = String(format: "utt-%013d-%03d.wav", stamp, utteranceIndex % 1000)
+        // `%d` reads a 32-bit int: passing the millisecond stamp as Int made
+        // Swift truncate it, and once the high bit was set the file name came
+        // out negative ("utt--002072035026-066.wav"). The host only accepts a
+        // signed 13-digit stamp, so every such utterance was silently dropped.
+        // Format the explicit 64-bit value with %lld instead.
+        let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+        let name = String(format: "utt-%013lld-%03d.wav", stamp, utteranceIndex % 1000)
         let url = outDir.appendingPathComponent(name)
         do {
             try writeWav(processed, sampleRate: 16_000, to: url)

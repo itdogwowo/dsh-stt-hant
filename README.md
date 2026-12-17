@@ -234,6 +234,19 @@ list. The plugin therefore ships a small native helper per platform:
   fires immediately, so only the response's close ends the stream. On this
   machine the local SenseVoice inference measures ~40–60 ms for 1–2 s of audio
   once the worker is loaded.
+- The **button owns the utterance**: one press is one WAV, and that whole
+  recording goes to the recogniser. The bundle's VAD setting waits for five
+  seconds of silence before splitting, because the upstream 0.3 s split was
+  cutting words at the join mid-sentence (the recogniser lost 「同步的」 and
+  「誤會」 in two recorded samples, while a whole-audio pass had them). VAD is
+  still used to trim leading/trailing silence and its 30 s bound still applies.
+- **The system microphone stays warm after permission**: opening the console
+  (or having a recording key at load) calls `getUserMedia` once and keeps that
+  stream; a recording then only starts a `MediaRecorder`, so “開始錄音” no
+  longer waits for a fresh microphone round trip. Changing the selected device
+  drops the old stream; the macOS microphone indicator stays on while the
+  stream is kept. The remote ATVV helper is a separate long-running process:
+  it auto-connects at host boot and reconnects after a disconnect.
 - The bundle patch pins the recognizer to `idleTimeoutMs: 0` (worker never
   unloads while idle) with `threads: 6`, and `keepModelWarm` still re-warms any
   `standby` fallback.
