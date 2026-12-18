@@ -995,6 +995,42 @@ test('while ATVV is connected the remote microphone’s key does not also record
   assert.equal(speech.catalogCalls, 0, 'the remote’s own microphone owns the press')
 })
 
+test('a keyboard key bound to the remote row still records while the remote microphone is ready', async () => {
+  // The remote's microphone is started by the remote's own button, never by a
+  // key the host sends it. So a keyboard key bound in that row has to fall back
+  // to the system microphone — handing the press over would leave it doing
+  // nothing at all, which reads as "the fallback path is dead".
+  const f5 = { key: 'F5', code: 'F5', ctrl: false, alt: false, shift: false, meta: false, label: 'F5 · F5' }
+  const storage = { 'dsh-stt-hant.remote.voice': JSON.stringify([f5]) }
+  const speech = createSpeech()
+  const fetchImpl = async (path) => {
+    const body = String(path).includes('/stt-hant/remote-mic/status')
+      ? { support: 'supported', enabled: true, phase: 'ready', device: 'RC003', seq: 1 }
+      : {}
+    return { ok: true, status: 200, json: async () => body }
+  }
+  const { plugin, listeners } = loadSandbox({ storage, speech, reactEffects: true, fetchImpl })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const composer = state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  composer.component({ t: (key) => key, inputActions: { captureInsertion: () => null, insertText: () => true } })
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const down = [...(listeners.get('keydown') ?? [])]
+  down[0]({
+    key: 'F5', code: 'F5', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(speech.catalogCalls, 1, 'the keyboard key records with the system microphone')
+})
+
 test('the input priority defaults to the remote, and choosing the system microphone stops it', async () => {
   const remoteStatus = (enabled) => ({
     support: 'supported', enabled, phase: enabled ? 'ready' : 'idle', device: 'RC003', seq: 4,
@@ -1175,6 +1211,71 @@ test('a global key from the host stream triggers the same recording path', async
   })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(speech.catalogCalls, baseline + 1, 'the same press is not handled twice')
+})
+
+test('push to talk ends on the release the page still receives for a swallowed hotkey', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; sources.push(this) }
+    close() {}
+  }
+  const speech = createSpeech()
+  speech.transcribeCalls = 0
+  speech.transcribe = async () => {
+    speech.transcribeCalls += 1
+    return { ok: true, value: { text: '你好。', audioSeconds: 1, inferenceSeconds: 0 } }
+  }
+  const { elements, requests, render, listeners, zh } = mountConsole({
+    storage: {
+      'dsh-stt-hant.remote.start': JSON.stringify([key]),
+      'dsh-stt-hant.global.keys': '1',
+      'dsh-stt-hant.remote.hold': '1',
+    },
+    speech,
+    audio: fakeAudio(),
+    EventSource: FakeEventSource,
+    respond: (url) => {
+      if (url.includes('/stt-hant/convert')) return { text: '你好。' }
+      if (url.includes('/stt-hant/keys/')) {
+        return {
+          platform: 'win32', running: true, mode: 'hotkeys',
+          bindings: [{ id: 'toggle', vk: 0x78, poll: false }], recent: [], seq: 0,
+        }
+      }
+      return {}
+    },
+  })
+  await settle()
+  render()
+  assert.ok(hasText(elements, zh, 'recordingKeys.holdGlobal'), 'the panel says where the release comes from')
+  const baseline = speech.catalogCalls
+
+  // A hotkey reports the press through the helper, and never the release.
+  const stream = sources.find((source) => source.url.includes('/stt-hant/keys/events'))
+  assert.ok(stream, 'the console listens to the helper')
+  stream.onmessage({
+    data: JSON.stringify({
+      platform: 'win32', running: true, mode: 'hotkeys', seq: 2,
+      recent: [{
+        id: 2, kind: 'key', down: true, repeat: false, key: 'F9', code: 'F9', hotkey: 'toggle',
+        raw: { vk: 0x78, scan: 0x43, e0: false, shift: false, ctrl: false, alt: false, meta: false },
+      }],
+    }),
+  })
+  await settle()
+  assert.equal(speech.catalogCalls, baseline + 1, 'the press starts a recording')
+
+  // ...but Windows swallows only the press: the focused window still receives
+  // the release, and that is what ends the take.
+  const up = [...(listeners.get('keyup') ?? [])][0]
+  up({
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await settle(8)
+  assert.equal(speech.transcribeCalls, 1, 'the release stops the recording and transcribes it')
+  assert.ok(requests.some((row) => row.url.includes('/stt-hant/convert')), 'the text goes through the normal delivery path')
 })
 
 test('the key-test area logs the window’s keys and keeps the recording keys quiet', async () => {
@@ -2345,6 +2446,126 @@ test('opening the console keeps the microphone warm and recording reuses the str
   render()
   assert.ok(button(zh['record.stop']), 'the second recording is running')
   assert.equal(acquisitions, 1, 'stopping a recording does not stop the kept microphone stream')
+})
+
+test('the console names the microphone that will capture, not the system default', async () => {
+  const remote = { name: '小米藍牙語音遙控器', serial: 'C0:5D:39:F8:3B:7E' }
+  const status = { support: 'supported', enabled: true, phase: 'ready', seq: 1, device: remote.name, binding: remote }
+  const ui = mountConsole({ respond: (url) => (url.includes('/stt-hant/remote-mic/status') ? status : {}) })
+  await settle()
+  ui.render()
+
+  // The chain line answers "what will record the next words?". While ATVV is
+  // armed that is the remote; reading 「系統預設麥克風」 there made a working
+  // remote look like it had fallen back to the default microphone.
+  const summary = ui.elements.find((element) => element.props?.className === 'stt-summary')
+  assert.ok(summary, 'the console shows the chain summary')
+  assert.ok(treeHasText(summary, remote.name), 'the microphone in the chain is the remote')
+  assert.ok(!treeHasText(summary, zhLabel(ui.zh, 'mic.default')), 'not the default system microphone')
+  assert.ok(
+    !treeHasText(summary, zhLabel(ui.zh, 'use.lastSource.system').replace('{device}', zhLabel(ui.zh, 'mic.default'))),
+    'and nothing has been recorded yet, so there is no last source',
+  )
+
+  // The row says what is still missing instead of claiming a key it does not have.
+  const card = ui.elements.find((element) => element.props?.id === 'stt-hant-device-remote')
+  assert.ok(treeHasText(card, zhLabel(ui.zh, 'remoteMic.keyUnbound')), 'an empty row asks for the remote’s own button')
+})
+
+test('a keyboard key in the remote row is not reported as the remote microphone', async () => {
+  const remote = { name: '小米藍牙語音遙控器', serial: 'C0:5D:39:F8:3B:7E' }
+  const status = { support: 'supported', enabled: true, phase: 'ready', seq: 1, device: remote.name, binding: remote }
+  const f5 = { key: 'F5', code: 'F5', ctrl: false, alt: false, shift: false, meta: false, label: 'F5 · F5' }
+  // The remote's voice button is the bare right Ctrl; that is the one binding
+  // that can make the remote start streaming.
+  const ctrl = { key: 'Control', code: 'ControlRight', ctrl: true, alt: false, shift: false, meta: false, label: '⌃Control · ControlRight' }
+  const mount = async (binding) => {
+    const ui = mountConsole({
+      storage: { 'dsh-stt-hant.remote.voice': JSON.stringify([binding]) },
+      respond: (url) => (url.includes('/stt-hant/remote-mic/status') ? status : {}),
+    })
+    await settle()
+    ui.render()
+    return ui
+  }
+  const card = (ui) => ui.elements.find((element) => element.props?.id === 'stt-hant-device-remote')
+
+  const keyboard = await mount(f5)
+  assert.ok(
+    treeHasText(card(keyboard), zhLabel(keyboard.zh, 'remoteMic.keyCannot')),
+    'a keyboard key falls back to the system microphone and the row says so',
+  )
+  assert.ok(
+    !treeHasText(card(keyboard), zhLabel(keyboard.zh, 'remoteMic.keyOwns')),
+    'the row must not promise the remote microphone for a key that cannot start it',
+  )
+
+  const modifier = await mount(ctrl)
+  assert.ok(
+    treeHasText(card(modifier), zhLabel(modifier.zh, 'remoteMic.keyOwns')),
+    'the remote’s own button does own the remote microphone',
+  )
+})
+
+test('the console reports which microphone produced the last take', async () => {
+  const remote = { name: '小米藍牙語音遙控器', serial: 'C0:5D:39:F8:3B:7E' }
+  const status = { support: 'supported', enabled: true, phase: 'ready', seq: 1, device: remote.name, binding: remote }
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; sources.push(this) }
+    close() {}
+  }
+  const ui = mountConsole({
+    EventSource: FakeEventSource,
+    respond: (url) => (url.includes('/stt-hant/remote-mic/status') ? status : {}),
+  })
+  await settle()
+  ui.render()
+  // The element log is flat, so a direct children scan covers the whole panel.
+  const shows = (text) => ui.elements.some((element) => element.children.includes(text))
+  const lastRemote = () => zhLabel(ui.zh, 'use.lastSource.remote').replace('{device}', remote.name)
+  assert.ok(!shows(lastRemote()), 'nothing has been recorded yet')
+
+  // A finished utterance from the remote's own stream: that is the source the
+  // text came from, and the console has to name it (the device the system
+  // microphone points at is irrelevant to it).
+  const stream = sources.find((source) => source.url.includes('/stt-hant/remote-mic/events'))
+  assert.ok(stream, 'the panel listens to the remote microphone stream')
+  stream.onmessage({
+    data: JSON.stringify({
+      ...status, seq: 2,
+      transcript: { id: 'utt-1', text: '你好', raw: '你好', audioSeconds: 1 },
+    }),
+  })
+  await settle(8)
+  ui.render()
+  assert.ok(shows(lastRemote()), 'the take is attributed to the remote’s own microphone')
+})
+
+test('a take from the system microphone is attributed to it', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const ui = mountConsole({
+    storage: { 'dsh-stt-hant.remote.start': JSON.stringify([key]) },
+    audio: fakeAudio(),
+    // The remote microphone is not armed here: this press is the system path.
+    respond: (url) => (url.includes('/stt-hant/remote-mic/status')
+      ? { support: 'supported', enabled: false, phase: 'idle', seq: 1 }
+      : {}),
+  })
+  await settle()
+  const down = [...(ui.listeners.get('keydown') ?? [])]
+  down[0]({
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await settle(10)
+  ui.render()
+  assert.ok(
+    ui.elements.some((element) => element.children.includes(
+      zhLabel(ui.zh, 'use.lastSource.system').replace('{device}', zhLabel(ui.zh, 'mic.default')),
+    )),
+    'the take is attributed to the system microphone that recorded it',
+  )
 })
 
 test('every stt- class the components use is defined in the stylesheet', () => {

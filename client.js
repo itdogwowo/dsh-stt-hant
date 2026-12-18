@@ -565,15 +565,29 @@ window.__ModuleLoader__.load({
         // it: starting the system microphone as well would record the same words
         // twice. When the helper is not connected the key still has to do
         // something useful, so it falls back to the selected microphone below.
-        if (matched === 'remote' && remoteMicOwnsKey()) return true
+        //
+        // Only a key that could *be* the remote's own button (a lone modifier —
+        // the remote's voice button is a bare right Ctrl) is handed over. A
+        // keyboard key bound to this row can never make the remote start
+        // streaming, so handing it over would leave the press doing nothing at
+        // all — the "fallback path is dead" report.
+        const remoteBinding = matched === 'remote'
+          ? this.remote.find((binding) => matchesBinding(binding, event)) ?? null
+          : null
+        if (matched === 'remote' && remoteMicOwnsKey()
+          && remoteBinding !== null && isModifierBinding(remoteBinding)) {
+          return true
+        }
         if (matched === 'toggle' || matched === 'remote') {
           if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
             void micSession.stop()
           } else if (micSession.phase === 'idle' || micSession.phase === 'feedback' || micSession.phase === 'error') {
-            // A system hotkey reports only "pressed", so holding cannot work
-            // there; a watched modifier reports both edges, so it can.
-            const hotkeyOnly = globalKeysOwnInput() && globalKeysRuntime.status?.mode === 'hotkeys' && !this.polled
-            if (this.hold && !hotkeyOnly) this.holdKey = { key: event.key, code: event.code }
+            // Push to talk: remember the key so its release can end the take.
+            // A system hotkey only reports "pressed", but Windows swallows the
+            // press, not the release — the focused window still receives the
+            // key-up, so the page's own listener can finish the recording for a
+            // hotkey too. A watched key reports both edges through the helper.
+            if (this.hold) this.holdKey = { key: event.key, code: event.code }
             void micSession.start()
           }
         } else if (micSession.phase === 'recording' || micSession.phase === 'requesting') {
@@ -629,6 +643,71 @@ window.__ModuleLoader__.load({
         }
         for (const binding of kept) claimed.push(binding)
       }
+    }
+
+    /**
+     * Which microphone actually captured the take the user is looking at.
+     *
+     * Both surfaces used to *guess* this from the ATVV phase and then name a
+     * device — with no device picked that guess read 「系統預設麥克風」, so a
+     * working remote looked like it had fallen back to the default microphone
+     * even while it was the one recording. A guess is not evidence: each capture
+     * path writes itself here when a take really starts (or its transcript
+     * arrives), and the console and the composer report that instead.
+     *
+     * `label` is the name the user recognises (the remote's, or the
+     * microphone's); `deviceId` lets a surface resolve the label later when the
+     * take started before any enumeration knew it.
+     */
+    const captureSource = {
+      last: null, // { kind: 'remote' | 'system', label: string, deviceId: string, at: number }
+      set(kind, label, deviceId = '') {
+        this.last = {
+          kind,
+          label: typeof label === 'string' ? label : '',
+          deviceId: typeof deviceId === 'string' ? deviceId : '',
+          at: Date.now(),
+        }
+      },
+    }
+
+    /**
+     * deviceId → label, filled by every enumeration. A take records its source
+     * when it starts, and the label of a device is only readable from a list
+     * (and only after the microphone permission exists).
+     */
+    const microphoneLabels = new Map()
+
+    /**
+     * Remember the labels of one `enumerateDevices()` result.
+     * @param {Array<object>} inputs - audio input devices.
+     * @param {string} selected - the stored deviceId ('' means the system default).
+     * @param {object|null} [chosen] - the device already resolved for display, if any.
+     */
+    function rememberMicrophoneLabels(inputs, selected, chosen = null) {
+      for (const device of inputs) {
+        if (typeof device?.deviceId === 'string' && device.deviceId !== '' && device.label) {
+          microphoneLabels.set(device.deviceId, device.label)
+        }
+      }
+      const pick = chosen ?? (selected === ''
+        ? inputs.find((device) => device.deviceId === 'default') ?? inputs[0]
+        : inputs.find((device) => device.deviceId === selected))
+      if (pick?.label) microphoneLabels.set(selected, pick.label)
+    }
+
+    /**
+     * True when the row that owns the remote's microphone holds a key that can
+     * actually *be* the remote's own button.
+     *
+     * The remote starts streaming by itself when its own button is held; a
+     * keyboard key bound in that row cannot make it do that, so the press falls
+     * back to the system microphone. The row's note has to say so — promising
+     * the remote's microphone for a key that can never start it is the report
+     * "it does not pick the remote voice, it picks the system default one".
+     */
+    function remoteKeyCanStartRemote() {
+      return recordingKeys.remote.some((binding) => isModifierBinding(binding))
     }
 
     /**
@@ -688,7 +767,8 @@ window.__ModuleLoader__.load({
             providerId: selection.providerId ?? 'sensevoice-local',
             language: selection.language ?? 'auto',
           }
-          const recorder = new Recording(() => {}, store.read(STORAGE.microphone, ''))
+          const deviceId = store.read(STORAGE.microphone, '')
+          const recorder = new Recording(() => {}, deviceId)
           this.recorder = recorder
           await recorder.start((failure) => {
             if (token !== this.token || this.phase === 'transcribing') return
@@ -705,6 +785,10 @@ window.__ModuleLoader__.load({
             return
           }
           this.setPhase('recording')
+          // Attribute the take only now: a refused permission or a missing
+          // device never recorded anything, and this path is the truth the
+          // console reports instead of guessing from the ATVV phase.
+          captureSource.set('system', microphoneLabels.get(deviceId) ?? '', deviceId)
           this.timer = window.setTimeout(() => { void this.stop() }, Math.max(1, this.maxDuration) * 1000)
         } catch (error) {
           this.recorder = null
@@ -1209,6 +1293,7 @@ window.__ModuleLoader__.load({
             const chosen = (selected === '' ? null : inputs.find((device) => device.deviceId === selected))
               ?? inputs.find((device) => device.deviceId === 'default')
               ?? inputs[0]
+            rememberMicrophoneLabels(inputs, selected, chosen)
             if (!stopped) setLabel(chosen?.label ?? '')
           } catch {
             if (!stopped) setLabel('')
@@ -1469,6 +1554,12 @@ window.__ModuleLoader__.load({
           setRemoteMicNotice(`貼上文字失敗：${errorText(error)}`, 'error')
         })
       }
+      // This text came out of the remote's own stream, so that is the source the
+      // console and the composer must name for it — not the device the system
+      // microphone happens to point at.
+      captureSource.set('remote', remoteMicRuntime.status?.device
+        || remoteMicRuntime.status?.binding?.name
+        || '')
       publishRemoteMicResult(result)
       // Playback only: fetch the WAV after the text is already in the draft.
       void fetchBytes(`/stt-hant/remote-mic/utterances/${encodeURIComponent(transcript.id)}`)
@@ -1970,6 +2061,8 @@ window.__ModuleLoader__.load({
       'use.goDevices': '去設備',
       'use.source.system': '收音：{device}（系統麥克風）',
       'use.source.remote': '收音：{device}（遙控器麥克風優先；試錄仍用系統麥克風）',
+      'use.lastSource.remote': '上次收音：遙控器麥克風（{device}）',
+      'use.lastSource.system': '上次收音：系統麥克風（{device}）',
       'use.changeMic': '更換',
       'record.start': '開始錄音',
       'record.stop': '停止並辨識',
@@ -2041,6 +2134,7 @@ window.__ModuleLoader__.load({
       'keys.mode.toggle': '切換',
       'recordingKeys.hold': '按住說話',
       'recordingKeys.holdHint': '切換：按一下開始、再按一下停止。按住說話：按住期間錄音，放開即停止。',
+      'recordingKeys.holdGlobal': '按住說話 + 整個系統：快捷鍵的「按下」由小幫手收到，但「放開」Windows 仍然會送到前景視窗——所以錄音時 DSH 要在前景。如果你按鍵時焦點在其他程式，就收不到放開，要再按一次停止；想在任何視窗都按得住，請綁單獨修飾鍵（例如右 Ctrl／遙控器語音鍵），那條路兩邊都收得到。',
       'keys.scope': '監聽範圍',
       'keys.scope.page': '只在 DSH 視窗',
       'keys.scope.global': '整個系統',
@@ -2065,7 +2159,7 @@ window.__ModuleLoader__.load({
       'recordingKeys.pressNow': '正在等按鍵：請按一下鍵盤或遙控器上想用的按鍵（按 Esc 取消）。',
       'recordingKeys.conflict': '兩列綁了同一個鍵：「開始／停止」會優先。',
       'recordingKeys.more': '關於這幾顆鍵',
-      'recordingKeys.oneSet': '這一列可以綁兩顆鍵：一顆鍵盤用、一顆遙控器用，兩顆都會觸發。不需要先綁定遙控器；建議用 F 鍵（鍵盤）和遙控器自己的按鍵，避免和打字衝突。遙控器自己的語音鍵請綁在「遙控器麥克風」卡，讓它用遙控器自己的麥克風收音。',
+      'recordingKeys.oneSet': '這一列可以綁兩顆鍵：一顆鍵盤用、一顆遙控器用，兩顆都會觸發。不需要先綁定遙控器；建議用 F 鍵（鍵盤）和遙控器自己的按鍵，避免和打字衝突。想用遙控器自己的麥克風收音，請到「遙控器麥克風」卡綁遙控器自己嗰粒鍵（單獨修飾鍵，通常是右 Ctrl）：只有那種鍵可以令遙控器開始串流；在那一列綁鍵盤鍵只會改用系統麥克風錄音。',
       'recordingKeys.modifier': '單獨一顆修飾鍵也綁得到（遙控器的語音鍵通常就是右 Ctrl）；綁左邊的 Ctrl／Shift 會和系統快捷鍵撞，請綁右邊那顆。',
       'recordingKeys.remote': '遙控器只是另一把鍵盤：配對後它的按鍵會送到這個視窗。視窗要有焦點；媒體鍵可能被系統先截走。',
       'recordingKeys.stop': '停止（錄音中）',
@@ -2101,6 +2195,8 @@ window.__ModuleLoader__.load({
       'remoteMic.unavailable': '這個宿主沒有遙控器麥克風路由（可能未重新載入 DSH）。',
       'remoteMic.keyOwns': 'ATVV 已連線：按這顆鍵會由遙控器自己的麥克風收音，不會再開啟上面的麥克風。',
       'remoteMic.keyFallback': 'ATVV 未連線：按這顆鍵會用「系統麥克風」卡選的麥克風收音，跟鍵盤鍵一樣。',
+      'remoteMic.keyCannot': 'ATVV 已連線，但這一列綁的是鍵盤鍵：它不可能令遙控器開始串流，所以按下去會用「系統麥克風」卡選的麥克風收音。要用遙控器自己嗰支咪，請改綁遙控器嗰粒語音鍵（單獨修飾鍵，通常是右 Ctrl）。',
+      'remoteMic.keyUnbound': '這一列還沒綁遙控器語音鍵：綁上遙控器自己嗰粒鍵（單獨修飾鍵，通常是右 Ctrl）之後，按它就會由遙控器自己收音。',
       'remoteMic.empty': '已連線，等待你按住語音鍵…',
       'remoteMic.more': '關於遙控器麥克風',
       'remoteMic.how': '用法：系統藍牙先連好遙控器 → 啟用 → 按住遙控器語音鍵講話 → 放開。macOS 可能要求一次藍牙權限；Windows 需先在「設定 → 藍牙與裝置」配對。',
@@ -2264,8 +2360,7 @@ window.__ModuleLoader__.load({
       'remoteVoice.label': '語音輸入',
       'remoteVoice.inserted': '已插入草稿',
       'remoteVoice.noKey': '未設定（到面板的「設備」綁定）',
-      'remoteVoice.remoteSource': '遙控器麥克風',
-      'remoteVoice.tip': '語音輸入｜收音：{device}｜錄音鍵：{key}。點擊開啟面板。',
+      'remoteVoice.tip': '語音輸入｜收音：{device}｜錄音鍵：{key}｜上次收音：{last}。點擊開啟面板。',
       'remoteVoice.tipRecording': '錄音中｜收音：{device}。點擊開啟面板。',
       'remoteVoice.tipWorking': '辨識中…點擊開啟面板。',
       'remoteVoice.tipDone': '完成。點擊開啟面板。',
@@ -2308,6 +2403,8 @@ window.__ModuleLoader__.load({
       'use.goDevices': 'Go to devices',
       'use.source.system': 'Microphone: {device} (system microphone)',
       'use.source.remote': 'Microphone: {device} (remote microphone preferred; the test recording still uses the system microphone)',
+      'use.lastSource.remote': 'Last take: remote microphone ({device})',
+      'use.lastSource.system': 'Last take: system microphone ({device})',
       'use.changeMic': 'Change',
       'record.start': 'Start recording',
       'record.stop': 'Stop and transcribe',
@@ -2379,6 +2476,7 @@ window.__ModuleLoader__.load({
       'keys.mode.toggle': 'Toggle',
       'recordingKeys.hold': 'Push to talk',
       'recordingKeys.holdHint': 'Toggle: press once to start and again to stop. Push to talk: record while held, stop on release.',
+      'recordingKeys.holdGlobal': 'Push to talk with System-wide: the helper receives the press, and Windows still delivers the release to the DSH window — so DSH has to be in front while you record. If you press the key from another program no release arrives and a second press stops it; bind a lone modifier (the remote’s right Ctrl, for example) if you want holding to work anywhere — that path reports both edges.',
       'keys.scope': 'Listening scope',
       'keys.scope.page': 'Only while DSH is focused',
       'keys.scope.global': 'System-wide',
@@ -2403,7 +2501,7 @@ window.__ModuleLoader__.load({
       'recordingKeys.pressNow': 'Waiting for a key: press the key you want on the keyboard or the remote (Esc cancels).',
       'recordingKeys.conflict': 'Both rows are bound to the same key; “Start and stop” wins.',
       'recordingKeys.more': 'About these keys',
-      'recordingKeys.oneSet': 'This row takes two keys: one for the keyboard and one for the remote, and either one triggers. No remote binding is required; prefer an F-key for the keyboard and the remote’s own button, so typing stays unaffected. Bind the remote’s voice button in the “Remote microphone” card so it records from the remote’s own microphone.',
+      'recordingKeys.oneSet': 'This row takes two keys: one for the keyboard and one for the remote, and either one triggers. No remote binding is required; prefer an F-key for the keyboard and the remote’s own button, so typing stays unaffected. To record with the remote’s own microphone, bind the remote’s own button (a lone modifier, usually right Ctrl) in the “Remote microphone” card: only such a key can start the remote’s stream, and a keyboard key bound there records with the system microphone instead.',
       'recordingKeys.modifier': 'A lone modifier key can be bound too (the remote’s voice button is usually right Ctrl); bind the right-hand one, since the left-hand Ctrl/Shift collides with system shortcuts.',
       'recordingKeys.remote': 'The remote is just another keyboard: once paired, its buttons reach this window. The window must be focused; media keys may be consumed by the system first.',
       'recordingKeys.stop': 'Stop while recording',
@@ -2439,6 +2537,8 @@ window.__ModuleLoader__.load({
       'remoteMic.unavailable': 'This host exposes no remote-microphone route (DSH may not have been reloaded).',
       'remoteMic.keyOwns': 'ATVV connected: this key records from the remote’s own microphone and does not start the microphone above.',
       'remoteMic.keyFallback': 'ATVV not connected: this key records with the microphone chosen in the “System microphone” card, exactly like a keyboard key.',
+      'remoteMic.keyCannot': 'ATVV is connected, but this row holds a keyboard key: it cannot make the remote start streaming, so pressing it records with the microphone chosen in the “System microphone” card. To record with the remote’s own microphone, bind the remote’s voice key instead (a lone modifier, usually right Ctrl).',
+      'remoteMic.keyUnbound': 'No remote voice key bound yet: bind the remote’s own button (a lone modifier, usually right Ctrl) and pressing it records with the remote’s microphone.',
       'remoteMic.empty': 'Connected; waiting for you to hold the voice key…',
       'remoteMic.more': 'About the remote microphone',
       'remoteMic.how': 'Connect the remote in the system Bluetooth settings first, then enable, then hold the remote voice key and speak. macOS may ask for Bluetooth permission once; Windows needs the device paired in Settings → Bluetooth & devices.',
@@ -2602,8 +2702,7 @@ window.__ModuleLoader__.load({
       'remoteVoice.label': 'Voice input',
       'remoteVoice.inserted': 'Inserted',
       'remoteVoice.noKey': 'Not set (bind one under Devices in the console)',
-      'remoteVoice.remoteSource': 'Remote microphone',
-      'remoteVoice.tip': 'Voice input · Input: {device} · Key: {key}. Click to open the console.',
+      'remoteVoice.tip': 'Voice input · Input: {device} · Key: {key} · Last take: {last}. Click to open the console.',
       'remoteVoice.tipRecording': 'Recording · Input: {device}. Click to open the console.',
       'remoteVoice.tipWorking': 'Transcribing… Click to open the console.',
       'remoteVoice.tipDone': 'Done. Click to open the console.',
@@ -3580,15 +3679,25 @@ window.__ModuleLoader__.load({
               : remote.noticeTone === 'error' ? 'error'
                 : 'idle'
 
-      // The tooltip reports the device the recording keys use, not whether a
-      // remote happens to be bound: a microphone alone is a complete setup.
-      const device = useMicrophoneLabel() || say('mic.default')
+      // The tooltip names the microphone the next press will actually use. While
+      // the remote is armed that is the remote — naming the system device here
+      // is what made a working remote look like a fallback to the default mic.
+      const deviceLabel = useMicrophoneLabel() || say('mic.default')
+      const remoteLabel = remote.status?.device || remote.status?.binding?.name || say('remoteMic.title')
       // Every bound trigger, so the tooltip shows both the keyboard key and the
       // remote's button when the user bound one of each.
       const keyLabels = [...(keys.toggle.length > 0 ? keys.toggle : keys.stop), ...keys.remote]
         .map((binding) => binding.label)
       const keyText = keyLabels.length > 0 ? keyLabels.join(' / ') : say('remoteVoice.noKey')
-      const source = remotePhase === 'recording' ? say('remoteVoice.remoteSource') : device
+      const armed = remoteMicOwnsKey()
+      const source = armed || remotePhase === 'recording' ? remoteLabel : deviceLabel
+      // Evidence for the take the user just spoke, not a prediction.
+      const last = captureSource.last
+      const lastLabel = last === null
+        ? '—'
+        : last.kind === 'remote'
+          ? (last.label || remoteLabel)
+          : (last.label || deviceLabel)
       const failure = micPhase === 'error' ? mic.error : remote.notice
       const title = view === 'recording'
         ? say('remoteVoice.tipRecording', { device: source })
@@ -3598,7 +3707,7 @@ window.__ModuleLoader__.load({
             ? say('remoteVoice.tipDone')
             : view === 'error'
               ? say('remoteVoice.tipError', { message: failure || say('error.unknown') })
-              : say('remoteVoice.tip', { device, key: keyText })
+              : say('remoteVoice.tip', { device: source, key: keyText, last: lastLabel })
       // The long notices still reach assistive tech even though the visible
       // chip stays quiet; sighted users get the same text in the tooltip.
       const live = micPhase === 'error' ? mic.error : (remote.notice ?? '')
@@ -3733,7 +3842,9 @@ window.__ModuleLoader__.load({
       const refreshDevices = useCallback(async () => {
         try {
           const list = await navigator.mediaDevices.enumerateDevices()
-          setDevices(list.filter((device) => device.kind === 'audioinput'))
+          const inputs = list.filter((device) => device.kind === 'audioinput')
+          rememberMicrophoneLabels(inputs, store.read(STORAGE.microphone, ''))
+          setDevices(inputs)
           setMicNote('')
           try { window.dispatchEvent(new CustomEvent(MICROPHONE_EVENT)) } catch { /* ignore */ }
         } catch {
@@ -4474,6 +4585,22 @@ window.__ModuleLoader__.load({
         ?? devices.find((device) => device.deviceId === 'default')
         ?? devices[0]
       const activeDeviceLabel = activeDevice?.label || say('mic.default')
+      // While the ATVV helper is armed the next press records from the remote
+      // (its own button starts the stream on the device), so naming the system
+      // device in the summary made a working remote look like a fallback.
+      const armedRemote = remoteMicOwnsKey()
+      const remoteDeviceLabel = remoteMic?.device || remoteMic?.binding?.name || say('remoteMic.title')
+      const armedMicLabel = armedRemote ? remoteDeviceLabel : activeDeviceLabel
+      // What the last finished take really recorded with — the one place both
+      // paths agree, so the console can answer "which microphone was that?".
+      const lastCapture = captureSource.last
+      const lastCaptureLabel = lastCapture === null
+        ? ''
+        : lastCapture.kind === 'remote'
+          ? (lastCapture.label || remoteDeviceLabel)
+          : (lastCapture.label
+            || devices.find((device) => device.deviceId === lastCapture.deviceId)?.label
+            || say('mic.default'))
       const knownDevice = deviceId === '' || devices.some((device) => device.deviceId === deviceId)
       const bridgeDevice = devices.find((device) => /blackhole/i.test(device.label || ''))
       const hasKey = keysState.toggle.length > 0 || keysState.stop.length > 0
@@ -4506,7 +4633,7 @@ window.__ModuleLoader__.load({
         className: 'stt-summary', role: 'group', 'aria-label': say('summary.title'),
       },
         h('div', { className: 'stt-summary-path' },
-          summaryNode('mic', 'devices', 'stt-hant-device-system', activeDeviceLabel),
+          summaryNode('mic', 'devices', armedRemote ? 'stt-hant-device-remote' : 'stt-hant-device-system', armedMicLabel),
           summaryHop(summaryNode('keys', 'devices', 'stt-hant-device-system', summaryKeys.length > 0
             ? summaryKeys.map((binding) => binding.label).join(' / ')
             : say('remote.unbound'), summaryKeys.length > 0 ? '' : 'warn')),
@@ -4717,7 +4844,7 @@ window.__ModuleLoader__.load({
       // The remote takes the recording keys whenever it is armed; the test
       // recording on this card still uses the system microphone, and the line
       // says so instead of naming a device the button would not use.
-      const remoteInput = remoteMicOwnsKey()
+      const remoteInput = armedRemote
       const recorderCard = h('section', {
         className: 'stt-card', id: 'stt-hant-recorder', 'aria-labelledby': 'stt-hant-recorder-title',
       },
@@ -4736,7 +4863,7 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'stt-row' },
           h('span', { className: 'stt-note stt-grow' }, say(remoteInput ? 'use.source.remote' : 'use.source.system', {
-            device: remoteInput ? (remoteMic?.device || say('remoteMic.title')) : activeDeviceLabel,
+            device: remoteInput ? remoteDeviceLabel : activeDeviceLabel,
           })),
           keySession
             ? h(StatusPill, { tone: keySession.tone, hint: say('keys.label') }, keySession.text)
@@ -4746,6 +4873,14 @@ window.__ModuleLoader__.load({
             onClick: () => { jumpTo('devices', 'stt-hant-device-system') },
           }, say('use.changeMic')),
         ),
+        // Evidence, not a prediction: which microphone the last finished take
+        // really used. The sentence above says what the next press will use.
+        lastCapture === null
+          ? null
+          : h('p', { className: 'stt-note' },
+            say(lastCapture.kind === 'remote' ? 'use.lastSource.remote' : 'use.lastSource.system', {
+              device: lastCaptureLabel,
+            })),
         selected && !selectedReady
           ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('record.notReady'))
           : null,
@@ -4915,13 +5050,17 @@ window.__ModuleLoader__.load({
               },
               {
                 value: 'hold', text: say('recordingKeys.hold'), checked: keysState.hold,
-                // System hotkeys report press only, so holding cannot work there.
-                disabled: globalState.enabled && globalState.mode === 'hotkeys' && !globalState.polled,
                 onPick: () => { recordingKeys.setHold(true) },
               },
             ],
           }),
           h('p', { className: 'stt-note' }, say('recordingKeys.holdHint')),
+          // The trade-off that comes with push-to-talk: a Windows hotkey cannot
+          // report the release, so in this mode the recording keys are watched
+          // instead — both edges arrive, but the key is no longer swallowed.
+          keysState.hold && globalState.enabled
+            ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('recordingKeys.holdGlobal'))
+            : null,
         ),
       )
 
@@ -5158,6 +5297,20 @@ window.__ModuleLoader__.load({
         )
         : null
 
+      // What pressing this row's key records with, decided by the binding itself:
+      // only the remote's own button (a lone modifier — its voice key is a bare
+      // right Ctrl) can make the remote start streaming. A keyboard key here is
+      // a fallback to the system microphone, and saying otherwise is the
+      // "it picks the system default instead of the remote" report.
+      const remoteRowNote = !remoteMicOwnsKey()
+        ? 'remoteMic.keyFallback'
+        : keysState.remote.length === 0
+          ? 'remoteMic.keyUnbound'
+          : remoteKeyCanStartRemote()
+            ? 'remoteMic.keyOwns'
+            : 'remoteMic.keyCannot'
+      const remoteRowNoteTone = remoteRowNote === 'remoteMic.keyCannot' ? 'warn' : undefined
+
       const remoteMicCard = h('section', {
         className: 'stt-card', id: 'stt-hant-device-remote', ref: remoteCardRef,
         'aria-labelledby': 'stt-hant-device-remote-title',
@@ -5221,13 +5374,17 @@ window.__ModuleLoader__.load({
         bindingError
           ? h('p', { className: 'stt-note', 'data-tone': 'error' }, bindingError)
           : null,
-        // The remote's own voice button: it records from the remote's own
-        // microphone whenever the ATVV helper can take it.
+        // The remote's own voice button: the note answers what *this* key will
+        // record with. The helper being connected is not enough — only the
+        // remote's own button can start its stream, so a keyboard key bound in
+        // this row records with the system microphone and has to say so.
         keyRow({ id: 'stt-hant-key-remote', which: 'remote', label: 'keys.row.remote', disabled: !remoteMicSupported }),
         priority === 'system'
           ? h('p', { className: 'stt-note', 'data-tone': 'warn' }, say('inputPriority.paused'))
-          : h('p', { className: 'stt-note' },
-            say(remoteMicOwnsKey() ? 'remoteMic.keyOwns' : 'remoteMic.keyFallback')),
+          : h('p', {
+              className: 'stt-note',
+              'data-tone': remoteRowNoteTone,
+            }, say(remoteRowNote)),
         keysState.learning === 'remote'
           ? h('div', { className: 'stt-listening' }, say('recordingKeys.pressNow'))
           : null,
@@ -5803,7 +5960,11 @@ window.__ModuleLoader__.load({
                 label: `${modifierText(event)}${event.key === ' ' ? 'Space' : event.key}`,
                 detail: event.code,
               })
-              if (globalKeysOwnInput()) return
+              // No early return while the helper owns the keyboard: Windows
+              // swallows a hotkey's *press*, but the focused window still gets
+              // the release, and that release is what ends push-to-talk. For a
+              // watched key the helper reports the release as well, and the
+              // second one is a no-op because the hold is already cleared.
               if (recordingKeys.handleUp(event)) {
                 event.preventDefault()
                 event.stopPropagation()

@@ -87,9 +87,16 @@ and it works in three situations without any remote at all:
    A Bluetooth remote is just another keyboard to the OS, so **no remote binding
    is required**. The same card holds the two properties of that key: its
    *recording mode* (toggle, or push to talk) and its *listening scope* (only
-   while DSH is focused, or system-wide). The keys record with the selected
-   microphone, transcribe, convert to Traditional Chinese and deliver the text
-   to the chosen output — the DSH draft, the focused window, or the clipboard.
+   while DSH is focused, or system-wide). **Push-to-talk on Windows:** a system
+   hotkey never reports the release, but Windows swallows only the *press* — the
+   focused window still receives the key-up. So holding a hotkey-recorded key
+   works while DSH is in front (the helper starts the take, the window's key-up
+   ends it); from another program no release arrives, so a second press stops it.
+   Bind a lone modifier such as the remote's right Ctrl if you want holding to
+   work everywhere — that watched path reports both edges itself. The keys record
+   with the selected microphone, transcribe, convert to Traditional Chinese and
+   deliver the text to the chosen output — the DSH draft, the focused window, or
+   the clipboard.
    **System-wide owns the destination:** a draft sits behind the window you are
    dictating from, so while the key is system-wide the text is pasted into
    whatever you are using (any field inside DSH included) and the draft is not
@@ -101,12 +108,20 @@ and it works in three situations without any remote at all:
    keeps working and is listed, folded, under *About these keys*.
    **Each microphone keeps its own recording key**: the “Remote microphone
    (ATVV)” card in the same tab has its own row for the remote's microphone. A
-   key belongs to exactly one of them.
+   key belongs to exactly one of them. That row's note answers one question —
+   what *this key* does: only the remote's own button (a lone modifier, usually
+   right Ctrl) can make the remote start streaming, so a keyboard key bound there
+   records with the system microphone and the row says so instead of claiming the
+   remote.
    **Only one microphone records at a time.** The **Devices** tab's “Input
    priority” card picks which path stays armed — the remote by default, falling
    back to the system microphone when it cannot connect (use whatever is
    available); choosing the system microphone stops the remote microphone
    instead of leaving it to capture the same words in the background.
+   **Which microphone?** The summary strip names the one that will record the
+   next words (the remote while it is armed), and the Features tab adds a *last
+   take* line naming the one that actually recorded the previous take — recorded
+   by the capture path itself, not inferred from the remote's connection state.
 2. **Built-in voice input.** Turn on **Traditional output** in the console's
    **Settings** tab, or pick `SenseVoice（繁體）` in DSH's voice input
    settings (設定 → 語音輸入 → 識別服務): both write the same DSH setting, and
@@ -169,10 +184,10 @@ The composer's small control is one fixed chip — a microphone glyph and the
 words “Voice input”. Activity changes only the glyph (a filled red microphone
 while recording, a spinner while recognizing, a check when the text landed, an
 alert on failure), so the composer row never changes width and the chip never
-shows two competing statuses. The input device and the recording key are in its
-tooltip and in the console; the remote microphone's transport state stays in
-the console card. The remote microphone (ATVV), binding included, is an optional
-extra on top of this.
+shows two competing statuses. The input device, the recording key and the source
+of the last take are in its tooltip and in the console; the remote microphone's
+transport state stays in the console card. The remote microphone (ATVV), binding
+included, is an optional extra on top of this.
 
 ## Remote microphone
 
