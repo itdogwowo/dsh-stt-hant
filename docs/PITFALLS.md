@@ -1013,3 +1013,37 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
 3. 回歸：開 panel 唔 call `getUserMedia`；第一次錄音 call 一次；stop 後
    track 已 stop；第二次錄音要再取得新 stream。`idleTimeoutMs: 0` 仍然要
    有測試固定。
+
+## 2026-12-18：「太短或太大聲」其實係 VAD 0 segment；成功之後仲有三角
+
+**症狀**
+
+- 使用者：「經常錄完音之後都有三角形，但文字係出的。」
+- 24 小時 26 次 remote transcript，3 次 text 係空（11.5%）；長期
+  101 / 2050（4.9%）。三段分別 0.48 秒、2.625 秒、0.705 秒。
+
+**根因**
+
+1. 「太短或太大聲」係 client 收到空 transcript 時寫死嘅文案，唔係量度過
+   長度。任何空結果都係出呢句。
+2. 用同一批 WAV 重跑 Silero VAD（vadThreshold 0.4 / minSpeechSeconds 0.15 /
+   minSilenceSeconds 5 / onset 0.5）：三段都 0 segments；唔經 VAD 整段餵
+   SenseVoice（yue）就解到「嗯。」「的。」「觸發。」。即係有聲，但 VAD 嘅
+   minSpeechDuration 門檻將成段 drop 咗 → 冇 segment → text 係空。
+3. 成功之後仲會見三角：上一次空結果嘅 `setRemoteMicNotice(error)` 會留
+   3.5 秒；期內下一個 successful transcript 冇清走 `noticeTone`，`view` 仍然
+   揀 error 分支。3.5 秒 timeout 一過先變返 idle。
+
+**修法**
+
+- 2026-12-18 把 `vadThreshold` 0.4 → 0.3、`minSpeechSeconds` 0.15 → 0.05。
+  用當時 20 個本機 WAV 對比（現行設定 17/20 有字，同 telemetry 嘅 3 個空
+  結果吻合）：新設定 19/20 有字，救返其中 2/3 個空結果；亦有幾段成功錄音
+  開頭少咗嘅字返嚟。0.48 秒嗰段係一聲「嗯」，降到 0.1／0.05 都冇 segment。
+- `clearRemoteMicErrorNotice()`：新 take 開始（`publishRemoteMicStatus` 見到
+  `phase: recording`／`micSession.start()`）或者 `handleHostTranscript` 收到
+  transcript 時清走舊 error notice。
+- 空結果文案改為「VAD 未偵測到語音」。
+- 回歸：`test/client.test.js` 模擬 empty → success，要求 `insertText` 一次、
+  chip `data-state` 變返 idle；`cordis-patch.test.js` 固定
+  `vadThreshold <= 0.3`／`minSpeechSeconds <= 0.05`。

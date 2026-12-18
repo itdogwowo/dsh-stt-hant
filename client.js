@@ -751,6 +751,7 @@ window.__ModuleLoader__.load({
         const token = ++this.token
         window.clearTimeout(this.timer)
         this.stopRequested = false
+        clearRemoteMicErrorNotice()
         this.setPhase('requesting')
         try {
           const catalog = await unwrap(speechNamespace.catalog())
@@ -873,6 +874,18 @@ window.__ModuleLoader__.load({
           notifyRemoteMicRuntime()
         }
       }, 3_500)
+    }
+
+    /**
+     * Drop the previous take's error notice when a new take starts (or a
+     * transcript really arrives). The 3.5 s timeout above is not a claim about
+     * the current take: without this clear, a successful transcript arriving
+     * inside that window still lands in the error glyph and keeps the triangle.
+     */
+    function clearRemoteMicErrorNotice() {
+      if (remoteMicRuntime.noticeTone !== 'error') return
+      remoteMicRuntime.notice = null
+      remoteMicRuntime.noticeTone = null
     }
 
     /**
@@ -1480,6 +1493,7 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
       }
       remoteMicRuntime.unavailable = false
+      if (status?.phase === 'recording') clearRemoteMicErrorNotice()
       // One microphone at a time. The remote's own stream is already capturing
       // this speech, so a system-microphone recording of the same moment —
       // whichever key started it: the remote's button bound in a microphone
@@ -1505,6 +1519,7 @@ window.__ModuleLoader__.load({
       if (!transcript || typeof transcript.id !== 'string') return
       if (remoteMicRuntime.seen.has(transcript.id)) return
       remoteMicRuntime.seen.add(transcript.id)
+      clearRemoteMicErrorNotice()
       if (transcript.error) {
         setRemoteMicNotice(`辨識失敗：${transcript.error}`, 'error')
         void fetchJson('/stt-hant/telemetry', {
@@ -1515,7 +1530,7 @@ window.__ModuleLoader__.load({
         return
       }
       if (typeof transcript.text !== 'string' || transcript.text === '') {
-        setRemoteMicNotice('冇辨識到文字（太短或太大聲）', 'error')
+        setRemoteMicNotice('冇辨識到文字：VAD 未偵測到語音（可能係太短或太細聲）', 'error')
         void fetchJson('/stt-hant/telemetry', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -1525,7 +1540,7 @@ window.__ModuleLoader__.load({
       const timings = transcript.timings ?? {}
       const cleaned = cleanTranscript(transcript.text)
       if (cleaned === '' && typeof transcript.text === 'string') {
-        setRemoteMicNotice('冇辨識到文字（太短或太大聲）', 'error')
+        setRemoteMicNotice('冇辨識到文字：VAD 未偵測到語音（可能係太短或太細聲）', 'error')
       }
       const result = {
         hant: cleaned,

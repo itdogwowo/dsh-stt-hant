@@ -2604,3 +2604,70 @@ test('every stt- class the components use is defined in the stylesheet', () => {
     'every styled class still has markup',
   )
 })
+
+test('a successful remote take clears the previous empty take’s error glyph', async () => {
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; this.onmessage = null; sources.push(this) }
+    close() {}
+  }
+  const elements = []
+  const react = createLiveReact(elements)
+  const speech = createSpeech()
+  const fetchImpl = async (path) => ({
+    ok: true, status: 200,
+    json: async () => {
+      const url = String(path)
+      if (url.includes('/stt-hant/remote-mic/status')) {
+        return { support: 'supported', enabled: true, phase: 'ready', seq: 1, device: 'RC003' }
+      }
+      if (url.includes('/stt-hant/convert')) return { text: '好的。' }
+      return {}
+    },
+  })
+  const { plugin } = loadSandbox({ storage: {}, speech, react, reactEffects: true, fetchImpl, EventSource: FakeEventSource })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  const composer = state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  let inserted = 0
+  const props = {
+    t: (name) => name,
+    inputActions: { captureInsertion: () => null, insertText: () => { inserted += 1; return true } },
+  }
+  react.render(composer.component, props)
+  await settle()
+  const chip = () => elements.find((element) => element.type === 'button' && element.props.className === 'stt-voice')
+  const stream = sources.find((source) => source.url.includes('/stt-hant/remote-mic/events'))
+  assert.ok(stream)
+  const send = (seq, fields) => stream.onmessage({ data: JSON.stringify({
+    support: 'supported', enabled: true, device: 'RC003', seq, ...fields,
+  }) })
+
+  // An empty take sets a 3.5 s error notice. Its wording must not claim a
+  // measured length; "VAD found no speech" is the fact we actually checked.
+  send(2, { phase: 'recording' })
+  await settle()
+  react.render(composer.component, props)
+  send(3, { phase: 'ready', transcript: { id: 'utt-empty', text: '', raw: '', audioSeconds: 0.4 } })
+  await settle(8)
+  react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'error')
+  assert.match(chip().props.title, /VAD 未偵測到語音/)
+
+  // The next take lands inside that 3.5 s window: its text is delivered, so
+  // the composer must stop showing the previous take's error triangle.
+  send(4, { phase: 'recording' })
+  await settle()
+  react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'recording')
+  send(5, { phase: 'ready', transcript: { id: 'utt-good', text: '好的。', raw: '好的。', audioSeconds: 1 } })
+  await settle(8)
+  react.render(composer.component, props)
+  assert.equal(inserted, 1, 'the successful take still delivers its text')
+  assert.equal(chip().props['data-state'], 'idle', 'the stale error glyph is gone after the successful take')
+})

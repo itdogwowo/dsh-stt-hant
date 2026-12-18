@@ -15,8 +15,13 @@
     idleTimeoutMs: 0
     threads: 6
     # Short push-to-talk clips were being dropped by VAD (37/342 empty).
-    vadThreshold: 0.4
-    minSpeechSeconds: 0.15
+    # 2026-12-18: replaying the three empty clips gave 0 Silero segments at
+    # 0.4 / 0.15, yet the same WAVs decode to text without VAD. 0.3 / 0.05
+    # recovers two of the three and also restores missing leading syllables
+    # in several longer takes. A button press already bounds the utterance,
+    # so accepting a shorter speech run costs little here.
+    vadThreshold: 0.3
+    minSpeechSeconds: 0.05
     # One button press is one utterance: do not split it at a short pause.
     # 0.3 s cut mid-sentence and lost words at the join ("同步的" was gone in
     # one recording, "誤會" in another). Five seconds still trims leading and

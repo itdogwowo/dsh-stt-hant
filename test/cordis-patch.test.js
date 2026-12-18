@@ -17,3 +17,10 @@ test('one remote-microphone button press stays one VAD segment', () => {
 test('the local recogniser worker is kept resident', () => {
   assert.match(patch, /idleTimeoutMs:\s*0\b/)
 })
+
+test('the VAD accepts short push-to-talk takes', () => {
+  const threshold = Number(patch.match(/vadThreshold:\s*([0-9.]+)/)[1])
+  const minSpeech = Number(patch.match(/minSpeechSeconds:\s*([0-9.]+)/)[1])
+  assert.ok(threshold <= 0.3, `vadThreshold should stay at or below 0.3 (got ${threshold})`)
+  assert.ok(minSpeech <= 0.05, `minSpeechSeconds should stay at or below 0.05 (got ${minSpeech})`)
+})

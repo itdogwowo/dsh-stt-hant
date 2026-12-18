@@ -242,7 +242,7 @@ RC003 有麥克風，但**它不是作業系統的音訊端點**，所以面板�
 
 `config.keepModelWarm`（預設 `true`）會讓插件每 15 秒檢查一次 `sensevoice-local`：如果它已經下載好卻掉到 `standby`（模型被卸載），就重新載入，避免每次錄音都要「喚醒」模型。它**不會**替你下載未下載的模型；不想常駐記憶體就設 `false`。
 
-插件的 bundle patch 另外把上游 `speech-to-text-sensevoice` 設成 `idleTimeoutMs: 0`（worker 永不因閒置被卸載）與 `threads: 6`（加快推論）；這是完整覆寫該列 config，你自己的 profile `cordis.patch.yml` 仍然優先。同一個 patch 把 `minSilenceSeconds` 設成 **5 秒**（預設 0.3 秒）：VAD 太早分句，段與段交界會漏字（實測同一段 22 秒錄音，0.3 秒設定冇咗「同步的」同「誤會」，5 秒就完整）。一次按鈕的錄音已經由按鈕界定，唔需要再靠停頓分句；30 秒的 `segmentSeconds` 上限保留。改了 patch 之後要**重啟 DSH** 才生效。
+插件的 bundle patch 另外把上游 `speech-to-text-sensevoice` 設成 `idleTimeoutMs: 0`（worker 永不因閒置被卸載）與 `threads: 6`（加快推論）；這是完整覆寫該列 config，你自己的 profile `cordis.patch.yml` 仍然優先。同一個 patch 把 `minSilenceSeconds` 設成 **5 秒**（預設 0.3 秒）：VAD 太早分句，段與段交界會漏字（實測同一段 22 秒錄音，0.3 秒設定冇咗「同步的」同「誤會」，5 秒就完整）。一次按鈕的錄音已經由按鈕界定，唔需要再靠停頓分句；30 秒的 `segmentSeconds` 上限保留。`vadThreshold` 亦由 0.4 調到 **0.3**、`minSpeechSeconds` 由 0.15 調到 **0.05 秒**（2026-12-18 用三段空結果 WAV 重跑 Silero VAD：0.4／0.15 全部 0 segments，但唔經 VAD 就解到字；0.3／0.05 救返其中兩段，亦令幾段長錄音開頭少咗嘅字返嚟）。空結果文案都唔再寫死「太短或太大聲」——嗰句只係 fallback；而家寫「VAD 未偵測到語音」。改了 patch 之後要**重啟 DSH** 才生效。
 
 `config.glossary`（或面板詞表）是轉換後的最長匹配覆寫，鍵可以寫簡體或繁體（會用同一個轉換器先正規化），例如 `{ "軟體": "軟件" }` 或 `{ "软件": "軟件" }`。
 
