@@ -984,3 +984,32 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
 2. 面板開啟時（已獲權限）或已有錄音鍵時先 warm；換 device 要放掉舊串流。
 3. 回歸：panel 開一次只 call 一次 `getUserMedia`；第一次、第二次按「開始錄音」
    都唔再 call；`stop` 之後 stream 仲活著。
+
+> 2026-12-19：以上「長期留住 stream」規則已撤回。模型預熱唔需要 MediaStream；
+> 長期開住麥克風會令系統指示長亮，亦擋住其他程式使用麥克風。見下一節。
+
+## 2026-12-19：模型要長期開，唔等於要長期佔住麥克風
+
+**症狀**
+
+- 更新到 0.27.0 之後，macOS 的麥克風使用中指示長期亮着；即使冇錄音都好似
+  一直佔住麥克風。
+- 用家之前的要求只係「模型長期開，唔好每次錄音等佢熱」，唔係開住支咪。
+
+**根因**
+
+- 12-18 為咗省掉 `getUserMedia` 的來回時間，加返 `Recording.warmStream`：
+  面板一開／有錄音鍵就開串流留住，`preview()` 重用佢。呢個同模型預熱完全
+  無關——模型由 host 的 `keepModelWarm` 同 `sensevoice-local` 的
+  `idleTimeoutMs: 0` 保持 ready，唔需要任何 MediaStream。
+- 留住的 track 令 macOS 的麥克風使用中指示長期亮着，亦佔住支咪。
+
+**規則**
+
+1. 模型預熱（host：`idleTimeoutMs: 0`、`keepModelWarm`）同麥克風串流要分開；
+   唔好為咗「熱」而長期持有 `MediaStream`。
+2. 每次錄音才 `getUserMedia`；停止／取消／出錯的 `release()` 要即時
+   `track.stop()`。閒置時唔可以有未停的 track。
+3. 回歸：開 panel 唔 call `getUserMedia`；第一次錄音 call 一次；stop 後
+   track 已 stop；第二次錄音要再取得新 stream。`idleTimeoutMs: 0` 仍然要
+   有測試固定。

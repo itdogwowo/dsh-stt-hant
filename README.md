@@ -255,13 +255,14 @@ list. The plugin therefore ships a small native helper per platform:
   cutting words at the join mid-sentence (the recogniser lost 「同步的」 and
   「誤會」 in two recorded samples, while a whole-audio pass had them). VAD is
   still used to trim leading/trailing silence and its 30 s bound still applies.
-- **The system microphone stays warm after permission**: opening the console
-  (or having a recording key at load) calls `getUserMedia` once and keeps that
-  stream; a recording then only starts a `MediaRecorder`, so “開始錄音” no
-  longer waits for a fresh microphone round trip. Changing the selected device
-  drops the old stream; the macOS microphone indicator stays on while the
-  stream is kept. The remote ATVV helper is a separate long-running process:
-  it auto-connects at host boot and reconnects after a disconnect.
+- **The microphone is held only while recording**: each take acquires the
+  stream with `getUserMedia` at start and stops its tracks as soon as the take
+  stops, is cancelled, or fails. An idle console holds no `MediaStream`, so the
+  macOS microphone indicator is off between recordings. Keeping the recognizer
+  warm is separate from the microphone: the host's `keepModelWarm` and
+  `idleTimeoutMs: 0` keep the model worker loaded without an open stream. The
+  remote ATVV helper is a separate long-running process: it auto-connects at
+  host boot and reconnects after a disconnect.
 - The bundle patch pins the recognizer to `idleTimeoutMs: 0` (worker never
   unloads while idle) with `threads: 6`, and `keepModelWarm` still re-warms any
   `standby` fallback.

@@ -2413,11 +2413,22 @@ test('the remote microphone card runs scan, bind and enable in one place', async
   )
 })
 
-test('opening the console keeps the microphone warm and recording reuses the stream', async () => {
-  const audio = fakeAudio()
+test('the microphone is open only while recording and released after the take', async () => {
+  const sound = fakeAudio()
   let acquisitions = 0
-  const acquire = audio.getUserMedia
-  audio.getUserMedia = async (...args) => { acquisitions += 1; return acquire(...args) }
+  let stops = 0
+  const audio = {
+    ...sound,
+    getUserMedia: async (...args) => {
+      acquisitions += 1
+      const stream = await sound.getUserMedia(...args)
+      for (const track of stream.getTracks()) {
+        const stop = track.stop.bind(track)
+        track.stop = () => { stops += 1; stop() }
+      }
+      return stream
+    },
+  }
   const speech = createSpeech()
   speech.transcribe = async () => ({ ok: true, value: { text: '你好。', audioSeconds: 1, inferenceSeconds: 0 } })
   const { elements, render, zh } = mountConsole({
@@ -2427,25 +2438,28 @@ test('opening the console keeps the microphone warm and recording reuses the str
   })
   await settle(8)
   render()
-  assert.equal(acquisitions, 1, 'opening the console acquires the microphone once')
+  assert.equal(acquisitions, 0, 'opening the console does not acquire the microphone')
+  assert.equal(stops, 0, 'no microphone track is waiting to be released')
 
   const button = (label) => elements.find((element) => element.type === 'button' && element.children.includes(label))
   button(zh['record.start']).props.onClick()
   await settle(12)
   render()
   assert.ok(button(zh['record.stop']), 'the recorder reached recording')
-  assert.equal(acquisitions, 1, 'starting a recording reused the warm stream instead of calling getUserMedia')
+  assert.equal(acquisitions, 1, 'starting a recording acquires the microphone')
+  assert.equal(stops, 0, 'the stream stays open for the length of the take')
 
   button(zh['record.stop']).props.onClick()
   await settle(20)
   render()
   assert.ok(button(zh['record.start']), 'the result is done and the button can start again')
+  assert.equal(stops, 1, 'stopping the recording releases the microphone')
 
   button(zh['record.start']).props.onClick()
   await settle(12)
   render()
   assert.ok(button(zh['record.stop']), 'the second recording is running')
-  assert.equal(acquisitions, 1, 'stopping a recording does not stop the kept microphone stream')
+  assert.equal(acquisitions, 2, 'the next recording acquires a fresh stream')
 })
 
 test('the console names the microphone that will capture, not the system default', async () => {

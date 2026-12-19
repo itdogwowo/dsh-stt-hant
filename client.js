@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.27.0'
+    const PLUGIN_VERSION = '0.28.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     /**
@@ -2840,73 +2840,14 @@ window.__ModuleLoader__.load({
       return btoa(text)
     }
 
-    /** One microphone acquisition with the same resampling path the host expects. */
+    /**
+     * One microphone acquisition with the same resampling path the host expects.
+     * The stream belongs to this take only: preview() acquires it and release()
+     * stops its tracks. An idle console must not hold a MediaStream — keeping
+     * the model warm is the host's job (keepModelWarm + idleTimeoutMs: 0) and
+     * needs no microphone at all.
+     */
     class Recording {
-      static warmStream = null
-      static warmDeviceId = ''
-
-      /** Drop the kept stream: the next start pays getUserMedia again. */
-      static releaseWarm() {
-        const stream = Recording.warmStream
-        Recording.warmStream = null
-        Recording.warmDeviceId = ''
-        try { stream?.getTracks().forEach((track) => { track.stop() }) } catch { /* already gone */ }
-      }
-
-      /** The kept stream belongs to this device and still has a live track. */
-      static hasWarm(deviceId) {
-        if (Recording.warmStream === null || Recording.warmStream === undefined) return false
-        if (Recording.warmDeviceId !== deviceId) return false
-        try {
-          return Recording.warmStream.getTracks().some((track) => track.readyState !== 'ended')
-        } catch {
-          return false
-        }
-      }
-
-      /** Keep a live stream after the permission grant: recording starts instantly next time. */
-      static remember(stream, deviceId) {
-        Recording.warmStream = stream
-        Recording.warmDeviceId = deviceId
-        for (const track of stream.getTracks()) {
-          try {
-            track.addEventListener?.('ended', () => {
-              if (Recording.warmStream === stream) {
-                Recording.warmStream = null
-                Recording.warmDeviceId = ''
-              }
-            })
-          } catch { /* a track without events still works */ }
-        }
-      }
-
-      /** Acquire the kept stream before a key press (e.g. at plugin load). */
-      static async warm(deviceId = '') {
-        if (Recording.hasWarm(deviceId)) return Recording.warmStream
-        if (!navigator.mediaDevices?.getUserMedia) return null
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              ...(deviceId === '' ? {} : { deviceId: { exact: deviceId } }),
-            },
-            video: false,
-          })
-          // A second warm() can finish first. Keep its stream and close this one.
-          if (Recording.hasWarm(deviceId)) {
-            stream.getTracks().forEach((track) => { track.stop() })
-            return Recording.warmStream
-          }
-          Recording.releaseWarm()
-          Recording.remember(stream, deviceId)
-          return stream
-        } catch {
-          // Permission may not be granted yet; the next click asks again.
-          return null
-        }
-      }
-
       constructor(onDispose, deviceId = '') {
         this.onDispose = onDispose
         this.deviceId = deviceId
@@ -2919,11 +2860,9 @@ window.__ModuleLoader__.load({
       async preview(onError) {
         const devices = navigator.mediaDevices
         if (!devices) throw new RecordingError('unavailable')
-        let stream = Recording.hasWarm(this.deviceId) ? Recording.warmStream : null
-        if (stream === null) Recording.releaseWarm()
-        this.shared = stream !== null && stream !== undefined
+        let stream
         try {
-          if (stream === null || stream === undefined) stream = await devices.getUserMedia({
+          stream = await devices.getUserMedia({
             audio: {
               echoCancellation: true,
               noiseSuppression: true,
@@ -2939,15 +2878,8 @@ window.__ModuleLoader__.load({
           throw error
         }
         if (this.lifetime.signal.aborted) {
-          if (this.shared !== true) stream.getTracks().forEach((track) => { track.stop() })
+          stream.getTracks().forEach((track) => { track.stop() })
           throw new RecordingError('cancelled')
-        }
-        // Every successful acquisition is kept alive: an AudioContext is cheap,
-        // but another getUserMedia round trip is not. A changed device drops
-        // the old stream above and the next acquisition is kept for the new one.
-        if (this.shared !== true) {
-          this.shared = true
-          Recording.remember(stream, this.deviceId)
         }
         this.stream = stream
         try {
@@ -3002,7 +2934,6 @@ window.__ModuleLoader__.load({
             recorder.onerror = () => { reject(new RecordingError('empty')) }
             recorder.stop()
           })
-          if (this.shared !== true) this.stream.getTracks().forEach((track) => { track.stop() })
           this.lifetime.signal.throwIfAborted()
           const blob = new Blob(this.chunks, { type: recorder.mimeType })
           if (blob.size === 0) throw new RecordingError('empty')
@@ -3028,7 +2959,7 @@ window.__ModuleLoader__.load({
       async release() {
         this.lifetime.abort(new RecordingError('cancelled'))
         if (this.recorder?.state === 'recording') this.recorder.stop()
-        if (this.shared !== true) this.stream?.getTracks().forEach((track) => { track.stop() })
+        this.stream?.getTracks().forEach((track) => { track.stop() })
         this.stream = undefined
         const context = this.context
         this.context = undefined
@@ -3830,15 +3761,6 @@ window.__ModuleLoader__.load({
       const [deviceId, setDeviceId] = useState(() => store.read(STORAGE.microphone, ''))
       const [micNote, setMicNote] = useState('')
 
-      // Opening the console is a clear signal that the microphone is about to
-      // be used, so get the permission/device acquisition out of the way now.
-      // Recording later reuses this stream (Recording.preview), which turns
-      // "開始錄音" from a getUserMedia round trip into a MediaRecorder start.
-      // A refusal is silent here: the record button still asks on its own.
-      useEffect(() => {
-        void Recording.warm(deviceId)
-      }, [deviceId])
-
       const refreshDevices = useCallback(async () => {
         try {
           const list = await navigator.mediaDevices.enumerateDevices()
@@ -3880,9 +3802,6 @@ window.__ModuleLoader__.load({
       const selectMicrophone = useCallback((next) => {
         setDeviceId(next)
         store.write(STORAGE.microphone, next)
-        // The kept stream was opened for the previous device; acquire the new
-        // one on the next start rather than recording from the wrong microphone.
-        Recording.releaseWarm()
         try { window.dispatchEvent(new CustomEvent(MICROPHONE_EVENT)) } catch { /* ignore */ }
       }, [])
 
@@ -5972,18 +5891,10 @@ window.__ModuleLoader__.load({
             }
             window.addEventListener('keydown', onDown, true)
             window.addEventListener('keyup', onUp, true)
-            // Keep the system microphone warm once a recording key exists, so
-            // the first "start recording" does not wait for getUserMedia.
-            // Only after permission was already granted does this succeed; a
-            // rejection is silent and the button still asks on the next click.
-            if (recordingKeys.toggle.length + recordingKeys.stop.length + recordingKeys.remote.length > 0) {
-              void Recording.warm(store.read(STORAGE.microphone, ''))
-            }
             return () => {
               window.removeEventListener('keydown', onDown, true)
               window.removeEventListener('keyup', onUp, true)
               micSession.cancel()
-              Recording.releaseWarm()
             }
           }, 'dsh-stt-hant: recording keys'))
           dispose.push(ctx.slots.inject('main', () => ctx.slots.register({
