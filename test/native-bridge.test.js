@@ -67,6 +67,18 @@ test('platform support is explicit', () => {
   assert.equal(defaultBinaryName('darwin'), 'atvv-capture')
 })
 
+test('both ATVV helpers drain audio queued behind STREAM_STOP', async () => {
+  const swift = await readFile(new URL('../native/atvv-capture.swift', import.meta.url), 'utf8')
+  const cs = await readFile(new URL('../native/atvv-capture.cs', import.meta.url), 'utf8')
+  assert.match(swift, /scheduleUtteranceEnd\(\)/, 'macOS waits before writing the utterance')
+  assert.match(swift, /stopDrainSeconds: TimeInterval = 0\.25/)
+  assert.match(cs, /ScheduleEndUtterance\(\)/, 'Windows waits before writing the utterance')
+  assert.match(cs, /StopDrainMs = 250/)
+  for (const source of [swift, cs]) {
+    assert.match(source, /drainGeneration/, 'a stale timer must not end a newer take')
+  }
+})
+
 test('a deliberate platform without a backend refuses to start', async () => {
   const bridge = createRemoteMicBridge({ platform: 'linux', cacheDir: join(tmpdir(), 'dsh-stt-hant-nobackend') })
   await assert.rejects(bridge.start(), /不支援/)

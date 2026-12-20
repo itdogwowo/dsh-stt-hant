@@ -354,6 +354,9 @@ internal sealed class Capture
     private string model = string.Empty;
     private volatile bool running = true;
     private bool streaming = false;
+    private int drainGeneration = 0;
+    // A stream-stop can arrive ahead of audio notifications queued behind it.
+    private const int StopDrainMs = 250;
     private bool microphoneOpened = false;
     private bool capabilitiesConfirmed = false;
     private ushort version = 0x0100;
@@ -779,7 +782,7 @@ internal sealed class Capture
                     break;
                 }
             case 0x00:
-                EndUtterance();
+                ScheduleEndUtterance();
                 break;
             case 0x0A:
                 {
@@ -811,6 +814,7 @@ internal sealed class Capture
 
     private void BeginUtterance()
     {
+        if (streaming) EndUtterance();
         decoder.Reset(0, 0);
         pendingSync = null;
         packetBuffer.Clear();
@@ -818,6 +822,27 @@ internal sealed class Capture
         streaming = true;
         Emit.VoiceStart();
         Emit.Diag("voice-started");
+    }
+
+    /**
+     * A stream-stop is a button event, not a timestamp on the audio stream:
+     * audio notifications can still be queued behind it. Keep accepting them
+     * for a short drain window before writing the utterance, so the last few
+     * milliseconds of the final word are not discarded here.
+     */
+    private void ScheduleEndUtterance()
+    {
+        if (!streaming) return;
+        int generation = ++drainGeneration;
+        Emit.Diag("stream-stop; draining " + StopDrainMs + " ms");
+        Task.Delay(StopDrainMs).ContinueWith((Task ignored) =>
+        {
+            lock (gate)
+            {
+                if (!streaming || generation != drainGeneration) return;
+                EndUtterance();
+            }
+        });
     }
 
     private void HandleAudio(byte[] data)
@@ -840,6 +865,7 @@ internal sealed class Capture
     private void EndUtterance()
     {
         if (!streaming) return;
+        drainGeneration++;
         streaming = false;
         if (packetBuffer.Count > 0)
         {

@@ -19,6 +19,7 @@ import { createRemoteMicBridge, defaultCacheDir, isUtteranceId } from './lib/nat
 import { createTextinBridge } from './lib/textin-bridge.js'
 import { createGlobalKeyBridge } from './lib/global-key-bridge.js'
 import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
+import { padWaveTail } from './lib/wav-tail.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
 export const HOST_VERSION = '0.28.0'
@@ -830,7 +831,7 @@ export function apply(ctx, config) {
       onUtterance: async ({ id, at, path }) => {
         const voiceStopAt = typeof at === 'number' ? at : Date.now()
         try {
-          const audio = await readFile(path)
+          const audio = padWaveTail(await readFile(path))
           let language = 'auto'
           let providerId = 'sensevoice-local'
           try {
@@ -874,7 +875,7 @@ export function apply(ctx, config) {
     // selected DSH provider, convert once, answer with text and timings.
     const recognize = async (id, options = {}) => {
       const startedAt = Date.now()
-      const audio = await readFile(join(cacheDir, 'utterances', id))
+      const audio = padWaveTail(await readFile(join(cacheDir, 'utterances', id)))
       let language = options.language ?? 'auto'
       let providerId = options.providerId ?? 'sensevoice-local'
       if (options.providerId === undefined) {

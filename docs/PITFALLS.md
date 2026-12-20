@@ -1047,3 +1047,58 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
 - 回歸：`test/client.test.js` 模擬 empty → success，要求 `insertText` 一次、
   chip `data-state` 變返 idle；`cordis-patch.test.js` 固定
   `vadThreshold <= 0.3`／`minSpeechSeconds <= 0.05`。
+
+## 2026-12-18（下午）：尾音被 VAD 截走——「做什麼」變「做什」、「了」變「鳥」
+
+**症狀**
+
+- 調低 VAD 門檻之後使用者仍然話「經常最尾幾個字沒有很能收得清楚」。
+- 17:29 一次 21.95 秒錄音（兩個 VAD segment）最後係「你在做什。」；下一段
+  0.60 秒短錄音寫住「了。」，但用 VAD 重跑竟然係「鳥。」。
+- 同批 20 個 WAV 重跑，2 段嘅尾字同唔經 VAD 解碼唔同。
+
+**根因**
+
+- 遙控器一放手就 STREAM_STOP；WAV 結尾通常冇任何尾靜音（20 段中幾段
+  tail energy = 0）。Silero VAD 以最後一格 speech 收尾，而
+  `inference.ts` 只補 onset padding（`vadOnsetPaddingSeconds`），冇
+  tail padding → decoder 聽唔到最後音節嘅尾音。
+- 同 threshold 無關。喺同一段音訊尾加 0.05 秒零 sample 就修復：
+  「做什麼」返嚟、「鳥」變返「了」；20 段中 16 段文字完全不變，其餘 4 段
+  只係標點／讀音差異。
+
+**修法**
+
+- `lib/wav-tail.js` 的 `padWaveTail(audio, 0.05)`：只喺傳去 recognizer 嗰份
+  副本尾加 50 ms 靜音，原 WAV／playback 不變。`index.js` 的 onUtterance 同
+  recognize 兩條 remote-mic transcribe path 用咗。`lib/provider.js` 嘅
+  provider 轉發仍然原封不動。
+- 測試：`test/wav-tail.test.js` 檢查兩個 WAV length field 同 zero tail；
+  非 canonical WAV（data 唔係最尾）就原樣返回。
+
+## 2026-12-18（晚）：STREAM_STOP 快過最後幾個 audio notification
+
+**使用者指出**
+
+- 「按鈕可能比聲音快」：BLE 傳送有延遲，STREAM_STOP 同 audio notification
+  唔一定同一刻到。
+
+**查證**
+
+- 兩個 helper 都係 `STREAM_STOP` 一到就 `endUtterance()` 並設
+  `streaming = false`；之後再嚟嘅 audio 會被丟（Swift
+  `else if characteristic.uuid == atvvAudio, streaming`；C#
+  `OnAudioValue` 裡面 `if (!streaming) return;`）。呢個 race 確實存在。
+- 但 17:29 兩段（21.95 秒「做什」、0.60 秒「了」變「鳥」）嘅原 WAV 唔經
+  VAD 係解到「做什麼」「了」；所以嗰兩次係 VAD 尾切（見上一條），唔係
+  packet 遲到。兩件事唔同，但都要修。
+
+**修法**
+
+- macOS／Windows helper 收到 `STREAM_STOP` 後唔即刻收尾：改為
+  `scheduleUtteranceEnd()`／`ScheduleEndUtterance()`，等 250 ms drain；
+  期間 `streaming` 保持 true，audio 照收。
+- drain 期間再收到 `STREAM_START`：先 `endUtterance()` 收前一句再開始新
+  一句；timer 用 generation 計數，防止舊 timer 收錯。
+- Swift `swiftc -typecheck` 過；C# helper 要下次 Windows 啟動時才用
+  csc 編譯，呢部 macOS 未驗證。

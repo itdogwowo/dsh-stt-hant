@@ -46,6 +46,9 @@ let nameHints = ["小米", "MI RC", "Xiaomi", "Remote", "RC003"]
 let remoteVendorID = 0x2717
 let remoteProductID = 0x32B8
 
+/** Let queued audio notifications land after STREAM_STOP before writing the WAV. */
+let stopDrainSeconds: TimeInterval = 0.25
+
 // ───────────────────────────── output helpers ─────────────────────────────
 
 let stdoutHandle = FileHandle.standardOutput
@@ -195,6 +198,7 @@ final class ATVVCapture: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     private var packetBuffer = Data()
     private var samples: [Int16] = []
     private var streaming = false
+    private var drainGeneration = 0
     private var microphoneOpened = false
     private var utteranceIndex = 0
 
@@ -456,7 +460,7 @@ final class ATVVCapture: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
                 beginUtterance()
             }
         case 0x00: // stream stop
-            endUtterance()
+            scheduleUtteranceEnd()
         case 0x0A: // audio sync: predictor + step index
             guard data.count >= 7 else { return }
             let bits = UInt16(data[4]) << 8 | UInt16(data[5])
@@ -478,6 +482,7 @@ final class ATVVCapture: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     // ── audio ──
 
     private func beginUtterance() {
+        if streaming { endUtterance() }
         decoder.reset()
         pendingSync = nil
         packetBuffer.removeAll()
@@ -485,6 +490,23 @@ final class ATVVCapture: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         streaming = true
         emit(["event": "voice-start"])
         diag("voice-started")
+    }
+
+    /**
+     * A stream-stop is a button event, not a timestamp on the audio stream:
+     * audio notifications can still be queued behind it. Keep accepting them
+     * for a short drain window before writing the utterance, so the last few
+     * milliseconds of the final word are not discarded here.
+     */
+    private func scheduleUtteranceEnd() {
+        guard streaming else { return }
+        drainGeneration += 1
+        let generation = drainGeneration
+        diag("stream-stop; draining \(Int(stopDrainSeconds * 1000)) ms")
+        DispatchQueue.main.asyncAfter(deadline: .now() + stopDrainSeconds) { [weak self] in
+            guard let self, self.streaming, self.drainGeneration == generation else { return }
+            self.endUtterance()
+        }
     }
 
     private func handleAudio(_ data: Data) {
@@ -502,6 +524,7 @@ final class ATVVCapture: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
     private func endUtterance() {
         guard streaming else { return }
+        drainGeneration += 1
         streaming = false
         // Decode any tail that never reached a full frame.
         if !packetBuffer.isEmpty {
