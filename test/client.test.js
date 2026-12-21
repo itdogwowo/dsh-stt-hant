@@ -15,7 +15,13 @@ const manifest = JSON.parse(readFileSync(new URL('package.json', ROOT), 'utf8'))
 function loadRecord() {
   let record
   const sandbox = {
-    window: { __ModuleLoader__: { load(value) { record = value } } },
+    window: {
+      __ModuleLoader__: { load(value) { record = value } },
+      // `apply` now owns the plugin-wide microphone/key streams, so its
+      // lifetime effect schedules (and clears) the same timers as a browser.
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+    },
     console,
     btoa: (value) => Buffer.from(value, 'binary').toString('base64'),
   }
@@ -2670,4 +2676,172 @@ test('a successful remote take clears the previous empty take’s error glyph', 
   react.render(composer.component, props)
   assert.equal(inserted, 1, 'the successful take still delivers its text')
   assert.equal(chip().props['data-state'], 'idle', 'the stale error glyph is gone after the successful take')
+})
+
+
+test('the global key listener runs without a conversation or the console mounted', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; this.closed = false; sources.push(this) }
+    close() { this.closed = true }
+  }
+  const status = {
+    platform: 'win32', support: 'supported', running: true, starting: false,
+    mode: 'hotkeys', recent: [], seq: 0,
+  }
+  const speech = createSpeech()
+  const fetchImpl = async (path) => {
+    const url = String(path)
+    const body = url.includes('/stt-hant/keys/') ? status
+      : url.includes('/stt-hant/remote-mic/status')
+        ? { support: 'supported', enabled: false, phase: 'idle', seq: 1 }
+        : {}
+    return { ok: true, status: 200, json: async () => body }
+  }
+  const { plugin } = loadSandbox({
+    storage: { 'dsh-stt-hant.remote.start': JSON.stringify([key]), 'dsh-stt-hant.global.keys': '1' },
+    speech,
+    EventSource: FakeEventSource,
+    fetchImpl,
+  })
+  const { ctx } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  await settle(8)
+
+  // Deliberately no component was rendered: neither the composer control nor
+  // the console exists on this page, exactly as on a settings or plugin page.
+  const stream = sources.find((source) => source.url.includes('/stt-hant/keys/events'))
+  assert.ok(stream, 'the plugin owns the helper stream, not a mounted screen')
+  assert.equal(stream.closed, false)
+  const baseline = speech.catalogCalls
+  stream.onmessage({
+    data: JSON.stringify({
+      ...status, seq: 1,
+      recent: [{
+        id: 1, kind: 'key', down: true, repeat: false, key: 'F9', code: 'F9', hotkey: 'toggle',
+        raw: { vk: 0x78, scan: 0x43, e0: false, shift: false, ctrl: false, alt: false, meta: false },
+      }],
+    }),
+  })
+  await settle()
+  assert.equal(speech.catalogCalls, baseline + 1, 'the global key still reaches the recording session')
+})
+
+test('a remote-microphone transcript lands in the focused field with no conversation screen', async () => {
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; this.closed = false; sources.push(this) }
+    close() { this.closed = true }
+  }
+  const copies = []
+  const speech = createSpeech()
+  const field = {
+    tagName: 'TEXTAREA', disabled: false, readOnly: false, value: '', isConnected: true,
+    selectionStart: 0, selectionEnd: 0, getClientRects: () => [{}],
+    focus() {}, setSelectionRange() {}, dispatchEvent() {}, getAttribute() { return null },
+  }
+  const fetchImpl = async (path) => {
+    const url = String(path)
+    const body = url.includes('/stt-hant/remote-mic/status')
+      ? { support: 'supported', enabled: true, phase: 'ready', seq: 1, device: 'RC003' }
+      : {}
+    return { ok: true, status: 200, json: async () => body }
+  }
+  const { plugin } = loadSandbox({
+    storage: { 'dsh-stt-hant.output.mode': 'focused', 'dsh-stt-hant.global.keys': '0' },
+    speech,
+    EventSource: FakeEventSource,
+    fetchImpl,
+    clipboard: { writeText: async (text) => { copies.push(text) } },
+    documentStub: { hasFocus: () => true, activeElement: field },
+  })
+  const { ctx } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  await settle(8)
+
+  // No composer control and no console panel: only the plugin-wide runtime.
+  const stream = sources.find((source) => source.url.includes('/stt-hant/remote-mic/events'))
+  assert.ok(stream, 'the remote microphone stream is open without any mounted screen')
+  assert.equal(stream.closed, false)
+  stream.onmessage({ data: JSON.stringify({ support: 'supported', enabled: true, phase: 'ready', seq: 1 }) })
+  await settle()
+  stream.onmessage({
+    data: JSON.stringify({
+      support: 'supported', enabled: true, phase: 'ready', seq: 2, device: 'RC003',
+      transcript: { id: 'utt-page', text: '你好。', raw: '你好。', audioSeconds: 1 },
+    }),
+  })
+  await settle(8)
+  assert.equal(field.value, '你好', 'the transcript goes into the field the user is in')
+  assert.deepEqual(copies, [], 'it did not fall back to the clipboard')
+})
+
+test('unmounting the console and composer leaves the plugin-owned runtime alive', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; this.closed = false; sources.push(this) }
+    close() { this.closed = true }
+  }
+  const status = {
+    platform: 'win32', support: 'supported', running: true, starting: false,
+    mode: 'hotkeys', recent: [], seq: 0,
+  }
+  const speech = createSpeech()
+  const elements = []
+  const react = createReact(elements, { effects: true })
+  const fetchImpl = async (path) => {
+    const url = String(path)
+    const body = url.includes('/stt-hant/keys/') ? status
+      : url.includes('/stt-hant/remote-mic/status')
+        ? { support: 'supported', enabled: true, phase: 'ready', seq: 1 }
+        : {}
+    return { ok: true, status: 200, json: async () => body }
+  }
+  const { plugin } = loadSandbox({
+    storage: { 'dsh-stt-hant.remote.start': JSON.stringify([key]), 'dsh-stt-hant.global.keys': '1' },
+    speech, react, reactRecords: elements, reactEffects: true, fetchImpl, EventSource: FakeEventSource,
+  })
+  const { ctx, state } = createContext(speech)
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('remote.speech')) return callback({ remote: { speech }, effect: ctx.effect })
+    if (deps.includes('layout')) return callback({ layout: { selectPanel() {} }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+  state.slots.find((row) => row.entry?.name === 'main').component({ t: (name) => name })
+  state.slots.find((row) => row.entry?.name === 'conversation.input.left').component({
+    t: (name) => name,
+    inputActions: { captureInsertion: () => null, insertText: () => true },
+  })
+  await settle(8)
+  assert.equal(sources.length, 2, 'the streams are opened once, not per component')
+
+  // React emits each effect cleanup on unmount. That must no longer release the
+  // last reference to the streams: the plugin is still running.
+  for (const cleanup of react.cleanups) if (typeof cleanup === 'function') cleanup()
+  assert.ok(sources.every((source) => source.closed === false), 'both streams survive leaving the screens')
+  const baseline = speech.catalogCalls
+  sources.find((source) => source.url.includes('/stt-hant/keys/events')).onmessage({
+    data: JSON.stringify({
+      ...status, seq: 1,
+      recent: [{
+        id: 1, kind: 'key', down: true, repeat: false, key: 'F9', code: 'F9', hotkey: 'toggle',
+        raw: { vk: 0x78, scan: 0x43, e0: false, shift: false, ctrl: false, alt: false, meta: false },
+      }],
+    }),
+  })
+  await settle()
+  assert.equal(speech.catalogCalls, baseline + 1, 'a key still starts recording after the surfaces unmount')
 })

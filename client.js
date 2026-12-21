@@ -1391,8 +1391,8 @@ window.__ModuleLoader__.load({
     }
 
     // ───────────────────── remote-mic runtime (plugin-wide) ─────────────────────
-    // Polling, transcription and composer insertion live outside the panel so the
-    // remote microphone keeps working while the user is in a conversation.
+    // Polling, transcription and delivery live outside the panel and the
+    // composer: the runtime belongs to the plugin, not to a mounted screen.
     const remoteMicRuntime = {
       status: null,
       unavailable: false,
@@ -1635,7 +1635,11 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Reference-counted polling: the panel and the composer control both retain it. */
+    /**
+     * Reference-counted polling. `apply` holds the one reference for the whole
+     * life of the plugin, so a screen that is closed (or never opened) cannot
+     * cut the host stream.
+     */
     function retainRemoteMicRuntime() {
       remoteMicRuntime.refs += 1
       if (remoteMicRuntime.refs === 1) {
@@ -2026,7 +2030,7 @@ window.__ModuleLoader__.load({
       await ensureGlobalKeys()
     }
 
-    /** Reference-counted stream: the panel and the composer control both retain it. */
+    /** Reference-counted stream, owned for the plugin's whole lifetime by `apply`. */
     function retainGlobalKeys() {
       globalKeysRuntime.refs += 1
       if (globalKeysRuntime.refs === 1) void ensureGlobalKeys()
@@ -3576,7 +3580,6 @@ window.__ModuleLoader__.load({
         noticeTone: remoteMicRuntime.noticeTone,
       })
       useEffect(() => {
-        const release = retainRemoteMicRuntime()
         const unsubscribe = subscribeRemoteMicRuntime(() => {
           setRemote({
             status: remoteMicRuntime.status,
@@ -3584,7 +3587,7 @@ window.__ModuleLoader__.load({
             noticeTone: remoteMicRuntime.noticeTone,
           })
         })
-        return () => { unsubscribe(); release() }
+        return unsubscribe
       }, [])
       useEffect(() => {
         remoteMicRuntime.insertion = inputActions ?? null
@@ -3604,11 +3607,6 @@ window.__ModuleLoader__.load({
         sync()
         return unsubscribe
       }, [])
-      // Keep the global-key stream alive from the composer too: the recording
-      // keys must work while the user is in a conversation, not only while the
-      // console panel happens to be open.
-      useEffect(() => retainGlobalKeys(), [])
-
       const micPhase = mic.phase
       const remotePhase = remote.status?.phase ?? 'idle'
       // One voice, one state: whichever microphone is capturing, the composer
@@ -3864,7 +3862,6 @@ window.__ModuleLoader__.load({
       }, [])
 
       useEffect(() => {
-        const release = retainRemoteMicRuntime()
         const unsubscribe = subscribeRemoteMicRuntime(() => {
           setRemoteMicState(remoteMicRuntime.status)
           setRemoteMicUnavailableState(remoteMicRuntime.unavailable)
@@ -3887,7 +3884,7 @@ window.__ModuleLoader__.load({
             setMessage('')
           }
         })
-        return () => { unsubscribe(); release() }
+        return unsubscribe
       }, [])
 
       const active = useRef(null)
@@ -4135,9 +4132,8 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const sync = () => setGlobalState(globalKeysRuntime.snapshot())
         const unsubscribe = subscribeGlobalKeys(sync)
-        const release = retainGlobalKeys()
         sync()
-        return () => { unsubscribe(); release() }
+        return unsubscribe
       }, [])
       // Where finished transcripts go: the DSH draft or the focused window.
       const [outputState, setOutputState] = useState(() => outputMode.snapshot())
@@ -5853,6 +5849,15 @@ window.__ModuleLoader__.load({
 
         ctx.effect(() => {
           const dispose = []
+          // The voice runtime belongs to the plugin, not to a mounted screen.
+          // The composer control only exists while a conversation is open and
+          // the console only while that panel is selected. When they owned the
+          // streams, leaving those screens closed the host event stream and the
+          // global-key listener, so recording keys and the remote microphone
+          // went dead everywhere else (another DSH panel, no session, another
+          // app). Hold one reference for the whole plugin lifetime.
+          dispose.push(retainRemoteMicRuntime())
+          dispose.push(retainGlobalKeys())
           // One sidebar row under the shipped panel entries; the id doubles as
           // the keyed `main` panel, so selecting the row renders PanelShell.
           dispose.push(ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
@@ -5917,8 +5922,8 @@ window.__ModuleLoader__.load({
             key: PANEL_ID,
             locale: NS,
           }, PanelShell)))
-          // Composer control: keeps the remote microphone alive while the user is
-          // in a conversation and inserts finished utterances into the draft.
+          // Composer control: shows the plugin-wide runtime's state and offers
+          // this composer's insertion target for finished utterances.
           dispose.push(ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
             name: 'conversation.input.left',
             id: 'stt-hant-remote-voice',

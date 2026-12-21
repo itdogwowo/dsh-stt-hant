@@ -227,11 +227,13 @@ list. The plugin therefore ships a small native helper per platform:
   console, so it keeps working.
 - A compact control in the composer is one fixed “Voice input” chip whose glyph
   alone reports activity — recording, recognizing, inserted, failed — while the
-  device and key live in its tooltip and the console. It keeps the remote-mic
-  pipeline alive while you are in a conversation, and delivers the finished
-  transcript to the same destination as the recording keys (the draft, the
-  focused window, or the clipboard, with the same fallbacks), so the remote
-  works without opening the console.
+  device and key live in its tooltip and the console. The plugin itself keeps
+  the microphone and global-key event streams alive for its whole lifetime, so
+  neither this chip nor the console has to be mounted: a recording key, the
+  remote microphone and a focused text field on another DSH page all keep
+  working. The chip is only a view of that runtime, and a finished transcript
+  goes to the same destination as the recording keys (the draft, the focused
+  window, or the clipboard, with the same fallbacks).
 - The recording keys do not care where the key event came from: a paired
   remote's buttons reach the page as ordinary keyboard events, so the same
   binding records from the keyboard or the remote, with the microphone selected

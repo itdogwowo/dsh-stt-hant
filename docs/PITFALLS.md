@@ -1102,3 +1102,46 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
   一句；timer 用 generation 計數，防止舊 timer 收錯。
 - Swift `swiftc -typecheck` 過；C# helper 要下次 Windows 啟動時才用
   csc 編譯，呢部 macOS 未驗證。
+
+## 2026-12-21：離開對話畫面就冇語音輸入——runtime 生命週期掛在會 unmount 的 React 畫面
+
+**症狀**
+
+- 使用者原話：「現在需要有對話畫面下才能夠語音輸入……因為之前做了一些修復
+  工作，所以讓他不在這個界面下就無法語音輸入了」。
+- 只開設定頁、插件頁（例如酒館／語音輸入面板）或者未開任何對話時，遙控器語音
+  鍵同全域快捷鍵都冇反應；一返去有對話的畫面又正常。
+- `sse.log` 對得返：21:29:57 `sse-close`，21:31:07 才 `sse-connect`；中間
+  21:30:46、21:30:48、21:30:50 宿主照樣收咗三段遙控器錄音並完成辨識，但
+  client 一條 delivery 都冇。返到對話畫面一 connect，第一幀把最後一段舊
+  transcript 當新事件交付，仲落咗去 clipboard。
+
+**根因**
+
+- `retainRemoteMicRuntime()`／`retainGlobalKeys()` 係 reference-counted：邊個
+  component mount 就 +1，unmount 就 -1，refs 0 就 close SSE／清 timer／
+  `keys/stop`。
+- 之前為咗「喺對話入面都要用」，把 retain 放咗入 `RemoteVoiceControl`
+  （`conversation.input.left`）同 `Panel`（`main` 的語音輸入面板）。但
+  `conversation.input.left` 係 session-scoped slot：只有開住對話先存在；一換去
+  設定／其他插件頁，或者冇 session，component 就 unmount → refs 變 0 →
+  兩條 stream 關晒。Global key 冇 stream 就唔會 dispatch；remote mic 冇 SSE
+  就只係宿主獨自辨識完，client 永遠唔知。
+- 原本 `retainGlobalKeys` 的註解已經寫明「the keys must work while the user is
+  in a conversation, not only while the console panel happens to be open」——
+  個修法只係多咗一個會消失的畫面，唔係由插件生命周期持有。
+
+**規則**
+
+1. **事件流屬於插件，唔屬於要顯示它嗰個畫面。** 由 `apply` 的 `ctx.effect`
+   一次過 retain（`dispose.push(retainRemoteMicRuntime())`、
+   `dispose.push(retainGlobalKeys())`），直到整個 plugin dispose 才放；
+   component 只訂閱，唔可以再 +/- refs。
+2. **測試要「乜 component 都唔 render」**：apply 完就直接由
+   `/stt-hant/keys/events` 收 key event、由 `/stt-hant/remote-mic/events` 收
+   transcript，兩樣都要做到；再 mount/unmount `Panel` 同
+   `RemoteVoiceControl`，stream 都唔可以關。仲要有一條：冇對話框、焦點喺普通
+   textarea 時，remote transcript 要寫入嗰格（唔係 clipboard）。
+3. **唔好靠「重連之後補送」補救。** SSE reconnect 只會俾最新 snapshot；`seen`
+   同 `transcript` 嘅 seeding 係用來避免舊事件重播，漏咗在中間嘅 utterance
+   唔會自動補。唯一正解係唔好斷線。
