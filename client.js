@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.29.0'
+    const PLUGIN_VERSION = '0.29.1'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     /**
@@ -731,26 +731,29 @@ window.__ModuleLoader__.load({
       notify() { for (const listener of [...this.listeners]) { try { listener() } catch { /* ignore */ } } },
       subscribe(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
       setPhase(phase, error = '') { this.phase = phase; this.error = error; this.notify() },
+      /** Show a transient microphone error; every error state clears on its own. */
+      fail(error, token = this.token, holdMs = 4_000) {
+        this.setPhase('error', error)
+        window.clearTimeout(this.timer)
+        this.timer = window.setTimeout(() => {
+          if (token === this.token && this.phase === 'error') this.setPhase('idle')
+        }, holdMs)
+      },
       async start() {
         if (this.phase === 'requesting' || this.phase === 'recording' || this.phase === 'transcribing') return
-        if (speechNamespace === null) { this.setPhase('error', '語音服務尚未就緒'); return }
+        const token = ++this.token
+        window.clearTimeout(this.timer)
+        this.stopRequested = false
+        if (speechNamespace === null) { this.fail('語音服務尚未就緒', token); return }
         // The remote's stream is already capturing this speech. Opening the
         // system microphone as well records the same words twice, so the press
         // is refused rather than queued: one microphone at a time. The refusal
         // is shown where both surfaces can see it, then clears itself.
         if (remoteMicRuntime.status?.phase === 'recording') {
-          const notice = ++this.token
-          window.clearTimeout(this.timer)
-          this.setPhase('error', '遙控器正在收音：同一時間只會開一個麥克風。')
-          this.timer = window.setTimeout(() => {
-            if (notice === this.token && this.phase === 'error') this.setPhase('idle')
-          }, 2_500)
+          this.fail('遙控器正在收音：同一時間只會開一個麥克風。', token, 2_500)
           setRemoteMicNotice('遙控器正在收音：同一時間只會開一個麥克風。')
           return
         }
-        const token = ++this.token
-        window.clearTimeout(this.timer)
-        this.stopRequested = false
         clearRemoteMicErrorNotice()
         this.setPhase('requesting')
         try {
@@ -774,8 +777,7 @@ window.__ModuleLoader__.load({
           await recorder.start((failure) => {
             if (token !== this.token || this.phase === 'transcribing') return
             this.recorder = null
-            window.clearTimeout(this.timer)
-            this.setPhase('error', failureText(failure))
+            this.fail(failureText(failure), token)
           })
           if (token !== this.token) { void recorder.dispose(); return }
           if (this.stopRequested) {
@@ -792,8 +794,12 @@ window.__ModuleLoader__.load({
           captureSource.set('system', microphoneLabels.get(deviceId) ?? '', deviceId)
           this.timer = window.setTimeout(() => { void this.stop() }, Math.max(1, this.maxDuration) * 1000)
         } catch (error) {
+          // stop()/cancel() can invalidate this attempt while getUserMedia or
+          // catalog() is still pending. A cancelled attempt must never come
+          // back later and paint a stale error triangle.
+          if (token !== this.token) return
           this.recorder = null
-          this.setPhase('error', failureText(error))
+          this.fail(failureText(error), token)
         }
       },
       async stop() {
@@ -833,10 +839,7 @@ window.__ModuleLoader__.load({
         } catch (error) {
           if (token !== this.token) return
           this.recorder = null
-          this.setPhase('error', failureText(error))
-          this.timer = window.setTimeout(() => {
-            if (token === this.token && this.phase === 'error') this.setPhase('idle')
-          }, 4_000)
+          this.fail(failureText(error), token)
         }
       },
       cancel() {

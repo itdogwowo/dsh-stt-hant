@@ -820,7 +820,7 @@ function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgen
   render()
   return {
     elements, requests, storage: sandbox.storage, zh: state.dictionaries['stt-hant'].zh,
-    speech, render, listeners: sandbox.listeners, timers, state,
+    speech, render, listeners: sandbox.listeners, timers, state, react: sandbox.react,
   }
 }
 
@@ -2769,6 +2769,113 @@ test('a successful remote take clears the previous empty take’s error glyph', 
   react.render(composer.component, props)
   assert.equal(inserted, 1, 'the successful take still delivers its text')
   assert.equal(chip().props['data-state'], 'idle', 'the stale error glyph is gone after the successful take')
+})
+
+test('a cancelled pending microphone start does not leave an error triangle', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const sources = []
+  class FakeEventSource {
+    constructor(url) { this.url = url; sources.push(this) }
+    close() {}
+  }
+  let resolveMedia
+  const track = { stopped: false, stop() { this.stopped = true }, addEventListener() {} }
+  const audio = {
+    ...fakeAudio(),
+    getUserMedia: () => new Promise((resolve) => {
+      resolveMedia = () => resolve({ getTracks: () => [track] })
+    }),
+  }
+  const speech = createSpeech()
+  const ui = mountConsole({
+    storage: {
+      'dsh-stt-hant.remote.start': JSON.stringify([key]),
+      'dsh-stt-hant.global.keys': '0',
+    },
+    speech,
+    audio,
+    EventSource: FakeEventSource,
+    respond: (url) => (url.includes('/stt-hant/remote-mic/status')
+      ? { support: 'supported', enabled: true, phase: 'idle', seq: 1, device: 'RC003' }
+      : {}),
+  })
+  await settle()
+  const composer = ui.state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  const props = {
+    t: (name) => name,
+    inputActions: { captureInsertion: () => null, insertText: () => true },
+  }
+  ui.react.render(composer.component, props)
+  const chip = () => ui.elements.find((element) => element.type === 'button' && element.props.className === 'stt-voice')
+  const down = [...(ui.listeners.get('keydown') ?? [])][0]
+  const catalogCalls = speech.catalogCalls
+  down({
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await settle(8)
+  assert.ok(resolveMedia, `getUserMedia is pending (catalogCalls: ${catalogCalls} -> ${speech.catalogCalls})`)
+  ui.react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'working')
+
+  // The remote starts streaming while getUserMedia is still waiting. The
+  // system path is cancelled; its pending preview then rejects with 'cancelled'.
+  const stream = sources.find((source) => source.url.includes('/stt-hant/remote-mic/events'))
+  assert.ok(stream)
+  stream.onmessage({ data: JSON.stringify({
+    support: 'supported', enabled: true, device: 'RC003', seq: 2, phase: 'recording',
+  }) })
+  resolveMedia()
+  await settle()
+  ui.react.render(composer.component, props)
+  assert.equal(track.stopped, true, 'the unused microphone stream was closed')
+  assert.equal(chip().props['data-state'], 'recording', 'the remote microphone is the one still recording')
+  stream.onmessage({ data: JSON.stringify({
+    support: 'supported', enabled: true, device: 'RC003', seq: 3, phase: 'ready',
+  }) })
+  await settle()
+  ui.react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'idle', 'the cancelled attempt must not leave a stale error glyph')
+})
+
+test('a failed microphone start clears its error glyph instead of keeping the triangle forever', async () => {
+  const key = { key: 'F9', code: 'F9', ctrl: false, alt: false, shift: false, meta: false, label: 'F9 · F9' }
+  const timers = []
+  const speech = createSpeech()
+  speech.catalog = async () => { throw new Error('服務暫時不可用') }
+  const ui = mountConsole({
+    storage: {
+      'dsh-stt-hant.remote.start': JSON.stringify([key]),
+      'dsh-stt-hant.global.keys': '0',
+    },
+    speech,
+    audio: fakeAudio(),
+    timers,
+  })
+  await settle()
+  const composer = ui.state.slots.find((row) => row.entry?.name === 'conversation.input.left')
+  const props = {
+    t: (name) => name,
+    inputActions: { captureInsertion: () => null, insertText: () => true },
+  }
+  ui.react.render(composer.component, props)
+  const chip = () => ui.elements.find((element) => element.type === 'button' && element.props.className === 'stt-voice')
+  const before = timers.length
+  const down = [...(ui.listeners.get('keydown') ?? [])][0]
+  down({
+    key: 'F9', code: 'F9', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    repeat: false, target: null, preventDefault() {}, stopPropagation() {},
+  })
+  await settle()
+  ui.react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'error')
+  assert.match(chip().props.title, /服務暫時不可用/)
+
+  const errorTimer = timers.slice(before).find((entry) => entry.ms === 4_000 && !entry.cleared)
+  assert.ok(errorTimer, 'a start failure schedules its own clear timer')
+  errorTimer.fn()
+  ui.react.render(composer.component, props)
+  assert.equal(chip().props['data-state'], 'idle', 'the error glyph clears by itself after the hold time')
 })
 
 

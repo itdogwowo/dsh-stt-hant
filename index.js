@@ -23,7 +23,7 @@ import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
 import { padWaveTail } from './lib/wav-tail.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.29.0'
+export const HOST_VERSION = '0.29.1'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']

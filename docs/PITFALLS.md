@@ -1145,3 +1145,30 @@ helper 是宿主 spawn 的子程序，正常情況會跟著宿主一起結束（
 3. **唔好靠「重連之後補送」補救。** SSE reconnect 只會俾最新 snapshot；`seen`
    同 `transcript` 嘅 seeding 係用來避免舊事件重播，漏咗在中間嘅 utterance
    唔會自動補。唯一正解係唔好斷線。
+
+## 2026-12-22：紅色「語音輸入」提示一直唔散——被取消嘅 start 遲到寫返 error
+
+**症狀**
+
+- 對話框左下嘅語音輸入控制變成紅色三角，tooltip 寫「出錯：錄音已取消」。
+  已經轉用遙控器、甚至成功入完字，個三角仍然一直留喺度，唔會自己清。
+
+**根因**
+
+- `micSession.start()` 喺 `await catalog()`／`getUserMedia()` 期間仍然係
+  `requesting`。呢段時間遙控器開始收音，`publishRemoteMicStatus()` 會叫
+  `micSession.cancel()`：`token += 1`、`setPhase('idle')`。
+- 跟住待處理嘅 `Recording.start()` 見到 lifetime 已 abort，拋出
+  `RecordingError('cancelled')`；`micSession.start()` 嘅 catch 冇檢查 token
+  就寫 `setPhase('error', '錄音已取消')`，蓋過已取消嘅 idle。
+- 加上 start 嘅錯誤路徑冇 timer（只有 stop 嘅 catch 有 4 秒 timer），個 error
+  就一直留到下一次成功錄音。
+
+**修法**
+
+- `micSession.fail(message, token, holdMs)`：所有 mic error 都用佢，設 error
+  之後一定 schedule 自動清走（4 秒；「遙控器正在收音」嘅衝突 2.5 秒）。
+- `start()` 入口先 `++token`、清舊 timer；catch 先 `if (token !== this.token) return`，
+  咁取消／新一次 start 之後，舊 promise 就唔可以再改 state。
+- 回歸測試：pending getUserMedia 期間遙控器開始收音，再返 ready，chip 要係
+  idle 而唔係 error；catalog 失敗嘅 chip 要按 timer 清返 idle。
