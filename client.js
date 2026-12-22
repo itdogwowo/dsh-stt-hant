@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     /** Sidebar entry id; doubles as the keyed `main` panel key. */
     const PANEL_ID = 'stt-hant'
     /** Shown in the panel footer so a stale client bundle is obvious. */
-    const PLUGIN_VERSION = '0.28.0'
+    const PLUGIN_VERSION = '0.29.0'
     /** Conversion variants the panel may switch between. */
     const CONVERT_VARIANTS = ['s2hk', 's2twp', 's2tw', 's2t']
     /**
@@ -1368,6 +1368,34 @@ window.__ModuleLoader__.load({
     /** Locale namespace owned by this bundle. */
     const NS = 'stt-hant'
 
+    // ───────────────────── sidebar entry placement ─────────────────────
+    // The console is a low-frequency surface: its launcher starts inside the
+    // sidebar's More menu, and the panel can move it to the main panel list.
+    // DSH's own pin state is memory-only, so this preference is persisted by
+    // the host and mirrored here for the panel and the slot controller.
+    let sidebarPlacement = 'more'
+    const sidebarPlacementWatchers = new Set()
+    let sidebarPlacementController = null
+    let openSpeechPanel = () => {}
+
+    function normalizeSidebarPlacement(value) {
+      return value === 'sidebar' ? 'sidebar' : 'more'
+    }
+
+    function publishSidebarPlacement(next) {
+      const value = normalizeSidebarPlacement(next)
+      if (sidebarPlacement === value) return
+      sidebarPlacement = value
+      for (const watcher of [...sidebarPlacementWatchers]) {
+        try { watcher() } catch { /* a component listener must not break the publisher */ }
+      }
+    }
+
+    function subscribeSidebarPlacement(watcher) {
+      sidebarPlacementWatchers.add(watcher)
+      return () => { sidebarPlacementWatchers.delete(watcher) }
+    }
+
     // ───────────────────── speech Remote namespace ─────────────────────
     // `remote.speech` belongs to the voice-input bundle and is mounted in that
     // plugin's own apply, so it appears after this plugin activates: capture it
@@ -2281,6 +2309,14 @@ window.__ModuleLoader__.load({
       'convert.save': '儲存詞表',
       'convert.saved': '已儲存',
       'convert.error': '轉換設定錯誤：',
+      'placement.title': '入口位置',
+      'placement.hint': '選擇「語音輸入」直接放在左側欄，或收在「更多」選單裡；改了即時生效，也會記住。',
+      'placement.more': '收在「更多」',
+      'placement.moreNote': '不佔用左側主面板列表。',
+      'placement.sidebar': '放在側欄',
+      'placement.sidebarNote': '在左側全局面板列表加一行「語音輸入」。',
+      'placement.saved': '入口位置已儲存',
+      'placement.error': '入口位置儲存失敗：',
       'about.title': '關於',
       'panel.footnote': '辨識由所選的辨識模型負責；簡體轉繁體是之後獨立的一步，由「繁體輸出」開關控制。',
       'panel.version.host': 'client v{client} · host v{host}',
@@ -2623,6 +2659,14 @@ window.__ModuleLoader__.load({
       'convert.save': 'Save glossary',
       'convert.saved': 'Saved',
       'convert.error': 'Conversion settings error: ',
+      'placement.title': 'Entry position',
+      'placement.hint': 'Choose whether Voice input has its own row in the left sidebar or stays tucked inside More. The change takes effect immediately and is remembered.',
+      'placement.more': 'Inside More',
+      'placement.moreNote': 'Keeps the main sidebar list clear.',
+      'placement.sidebar': 'In the sidebar',
+      'placement.sidebarNote': 'Adds a Voice input row to the global panel list.',
+      'placement.saved': 'Entry position saved',
+      'placement.error': 'Could not save the entry position: ',
       'about.title': 'About',
       'panel.footnote': 'Recognition is done by the selected recognizer; Simplified → Traditional is a separate step afterwards, controlled by the “Traditional output” switch.',
       'panel.version.host': 'client v{client} · host v{host}',
@@ -2732,6 +2776,14 @@ window.__ModuleLoader__.load({
     function interpolate(text, params) {
       if (!params) return text
       return String(text).replace(/\{(\w+)\}/g, (whole, name) => (params[name] === undefined ? whole : String(params[name])))
+    }
+
+    /** Translate a key through the slot's locale function, with the zh dictionary as fallback. */
+    function localizedText(t, key, params) {
+      let text
+      try { text = t?.(key, params) } catch { text = undefined }
+      if (typeof text !== 'string' || text === key) text = interpolate(zh[key] ?? key, params)
+      return text
     }
 
     // ───────────────────── recording keys ─────────────────────
@@ -3270,6 +3322,18 @@ window.__ModuleLoader__.load({
       .stt-toggle input:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,
         var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 
+      /* The Voice input row in the sidebar's More menu. */
+      .stt-more-row { display: flex; align-items: center; gap: 9px; width: 100%;
+        min-height: 34px; padding: 7px 10px; border: 0; border-radius: 8px;
+        background: transparent; color: var(--dsw-alias-label-primary);
+        font: inherit; font-size: 13px; line-height: 1.4; text-align: left; cursor: pointer; }
+      .stt-more-row:hover { background: var(--dsw-alias-bg-layer-2); }
+      .stt-more-row:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
+      .stt-more-row-icon { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px;
+        color: var(--dsw-alias-label-secondary); }
+      .stt-more-row:hover .stt-more-row-icon { color: var(--dsw-alias-label-primary); }
+      .stt-more-row-label { min-width: 0; }
+
       /* Areas: three tabs, one visible panel at a time. */
       .stt-tabs { display: flex; gap: 4px; padding: 4px; border-radius: 12px;
         border: .5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2));
@@ -3393,6 +3457,28 @@ window.__ModuleLoader__.load({
           d: 'M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6',
           stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round',
         }),
+      )
+    }
+
+    /**
+     * The Voice input row inside the sidebar's More menu. The shell's menu only
+     * walks `button[role="menuitem"]` rows, and opening the panel has to go
+     * through the layout service because the panel is not in the sidebar list
+     * while this placement is active.
+     */
+    function SidebarMoreEntry(props) {
+      const open = () => {
+        try { if (typeof props?.onDismiss === 'function') props.onDismiss() } catch { /* menu already closed */ }
+        try { openSpeechPanel() } catch { /* layout service may be unavailable */ }
+      }
+      return h(React.Fragment, null,
+        h(Styles),
+        h('button', {
+          type: 'button', role: 'menuitem', className: 'stt-more-row', onClick: open,
+        },
+          h('span', { className: 'stt-more-row-icon', 'aria-hidden': 'true' }, h(PanelIcon, { size: 16 })),
+          h('span', { className: 'stt-more-row-label' }, localizedText(props?.t, 'panel.title')),
+        ),
       )
     }
 
@@ -4338,6 +4424,34 @@ window.__ModuleLoader__.load({
           setConvertError(`${say('convert.error')}${errorText(error)}`)
         }
       }, [applyConvert, glossaryDraft, say])
+
+      // ── sidebar entry placement ──
+      const [placement, setPlacement] = useState(sidebarPlacement)
+      const [placementSaving, setPlacementSaving] = useState(false)
+      useEffect(() => subscribeSidebarPlacement(() => setPlacement(sidebarPlacement)), [])
+      const changeSidebarPlacement = useCallback(async (next) => {
+        if (next !== 'more' && next !== 'sidebar') return
+        if (placementSaving || next === placement) return
+        setPlacementSaving(true)
+        try {
+          const payload = await fetchJson('/stt-hant/ui-settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sidebarPlacement: next }),
+          })
+          const saved = normalizeSidebarPlacement(payload?.settings?.sidebarPlacement)
+          if (sidebarPlacementController !== null && typeof sidebarPlacementController.set === 'function') {
+            sidebarPlacementController.set(saved)
+          } else {
+            publishSidebarPlacement(saved)
+          }
+          notice(say('placement.saved'), 'success')
+        } catch (error) {
+          notice(`${say('placement.error')}${errorText(error)}`, 'error')
+        } finally {
+          setPlacementSaving(false)
+        }
+      }, [notice, placement, placementSaving, say])
 
       /**
        * The one switch for "I want Traditional Chinese". It turns the conversion
@@ -5567,6 +5681,35 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      const placementCard = h('section', {
+        className: 'stt-card', id: 'stt-hant-placement', 'aria-labelledby': 'stt-hant-placement-title',
+      },
+        h('div', { className: 'stt-card-head' },
+          h('h2', { className: 'stt-card-title', id: 'stt-hant-placement-title' }, say('placement.title')),
+          h('span', { className: 'stt-card-hint' }, say('placement.hint')),
+        ),
+        h('div', { className: 'stt-setting' },
+          h('div', { className: 'stt-setting-body' },
+            segment({
+              labelledBy: 'stt-hant-placement-title',
+              group: 'placement',
+              options: [
+                {
+                  value: 'more', text: say('placement.more'), note: say('placement.moreNote'),
+                  checked: placement === 'more', disabled: placementSaving,
+                  onPick: () => { void changeSidebarPlacement('more') },
+                },
+                {
+                  value: 'sidebar', text: say('placement.sidebar'), note: say('placement.sidebarNote'),
+                  checked: placement === 'sidebar', disabled: placementSaving,
+                  onPick: () => { void changeSidebarPlacement('sidebar') },
+                },
+              ],
+            }),
+          ),
+        ),
+      )
+
       const aboutCard = h('section', { className: 'stt-card', 'aria-labelledby': 'stt-hant-about-title' },
         h('div', { className: 'stt-card-head' },
           h('h2', { className: 'stt-card-title', id: 'stt-hant-about-title' }, say('about.title')),
@@ -5773,7 +5916,7 @@ window.__ModuleLoader__.load({
       const settingsPanel = h('div', {
         className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-settings',
         'aria-labelledby': 'stt-hant-tab-settings', hidden: tab !== 'settings',
-      }, recognizerCard, conversionCard, aboutCard)
+      }, recognizerCard, conversionCard, placementCard, aboutCard)
 
       const probePanel = h('div', {
         className: 'stt-panel', role: 'tabpanel', id: 'stt-hant-panel-probe',
@@ -5858,15 +6001,50 @@ window.__ModuleLoader__.load({
           // app). Hold one reference for the whole plugin lifetime.
           dispose.push(retainRemoteMicRuntime())
           dispose.push(retainGlobalKeys())
-          // One sidebar row under the shipped panel entries; the id doubles as
-          // the keyed `main` panel, so selecting the row renders PanelShell.
-          dispose.push(ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-            name: 'sidebar.panellist',
-            id: PANEL_ID,
-            order: 40,
-            locale: NS,
-            label: () => t('panel.title'),
-          }, PanelIcon)))
+          // The console is a low-frequency surface: its launcher starts inside
+          // the sidebar's More menu. The panel-owned preference can move it to
+          // the main list; DSH's own pin state is memory-only and would reset.
+          let placement = null
+          let placementDisposer = null
+          let placementStopped = false
+          const applySidebarPlacement = (next) => {
+            const mode = normalizeSidebarPlacement(next)
+            if (placement === mode && placementDisposer !== null) return
+            if (placementDisposer !== null) {
+              try { placementDisposer() } catch { /* already disposed */ }
+              placementDisposer = null
+            }
+            placement = mode
+            if (mode === 'sidebar') {
+              // The id doubles as the keyed `main` panel, so selecting the row
+              // renders PanelShell.
+              placementDisposer = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+                name: 'sidebar.panellist',
+                id: PANEL_ID,
+                order: 40,
+                locale: NS,
+                label: () => t('panel.title'),
+              }, PanelIcon))
+            } else {
+              placementDisposer = ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
+                name: 'sidebar.panellist.actions',
+                id: 'stt-hant:entry',
+                order: -10,
+                locale: NS,
+              }, SidebarMoreEntry))
+            }
+            publishSidebarPlacement(mode)
+          }
+          sidebarPlacementController = { set: applySidebarPlacement }
+          applySidebarPlacement(sidebarPlacement)
+          if (typeof fetch === 'function') {
+            void (async () => {
+              try {
+                const payload = await fetchJson('/stt-hant/ui-settings')
+                if (!placementStopped) applySidebarPlacement(payload?.settings?.sidebarPlacement)
+              } catch { /* keep the safe More default while the host is unavailable */ }
+            })()
+          }
           dispose.push(ctx.effect(() => {
             if (typeof window.addEventListener !== 'function') return () => {}
             // One listener for every input device: a remote button arrives here
@@ -5930,7 +6108,15 @@ window.__ModuleLoader__.load({
             order: 40,
             locale: NS,
           }, RemoteVoiceControl)))
-          return () => { for (const stop of dispose.reverse()) stop() }
+          return () => {
+            placementStopped = true
+            if (placementDisposer !== null) {
+              try { placementDisposer() } catch { /* already disposed */ }
+              placementDisposer = null
+            }
+            if (sidebarPlacementController?.set === applySidebarPlacement) sidebarPlacementController = null
+            for (const stop of dispose.reverse()) stop()
+          }
         }, 'dsh-stt-hant: sidebar console')
       },
     }

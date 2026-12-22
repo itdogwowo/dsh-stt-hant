@@ -13,6 +13,7 @@ import { appendFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { resolveVariant } from './lib/hant.js'
 import { createConvertSettings } from './lib/convert-settings.js'
+import { createUiSettings } from './lib/ui-settings.js'
 import { createHantProvider } from './lib/provider.js'
 import { selfRejection } from './lib/http-fence.js'
 import { createRemoteMicBridge, defaultCacheDir, isUtteranceId } from './lib/native-bridge.js'
@@ -22,7 +23,7 @@ import { pollVirtualKeyFor, virtualKeyFor } from './lib/key-map.js'
 import { padWaveTail } from './lib/wav-tail.js'
 
 /** Host-half version; the panel compares it to its own bundle version. */
-export const HOST_VERSION = '0.28.0'
+export const HOST_VERSION = '0.29.0'
 
 /** The speech service must exist before this plugin activates. */
 export const inject = ['speechToText']
@@ -745,6 +746,44 @@ export function registerConvertRoutes(scope, settings, warn) {
 }
 
 /**
+ * Register the panel-owned UI preferences. The sidebar entry's placement is
+ * stored here (not in DSH's memory-only pin state) so a plugin reload keeps
+ * the console tucked inside More.
+ * @param scope - context with `webServer` injected.
+ * @param settings - live UI settings manager.
+ * @param warn - diagnostics sink.
+ */
+export function registerUiSettingsRoutes(scope, settings, warn) {
+  const path = '/stt-hant/ui-settings'
+  scope.effect(() => {
+    const dispose = scope.webServer.register({
+      kind: 'exact',
+      path,
+      handler: guarded(warn, async (req, res) => {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          req.resume()
+          await settings.load()
+          sendJson(res, 200, { settings: settings.snapshot() })
+          return
+        }
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { error: 'method not allowed' })
+          return
+        }
+        const body = await readJsonBody(req)
+        const next = await settings.update(body)
+        sendJson(res, 200, { settings: next })
+      }),
+    })
+    return () => {
+      try {
+        dispose()
+      } catch { /* already disposed during unload */ }
+    }
+  }, `dsh-stt-hant: route ${path}`)
+}
+
+/**
  * Register the provider for the lifetime of this plugin, plus the optional
  * remote-microphone routes when this composition has a web server.
  * @param ctx - plugin context with the speech service injected.
@@ -763,6 +802,8 @@ export function apply(ctx, config) {
     },
     warn,
   })
+  const uiSettings = createUiSettings({ warn })
+  void uiSettings.load()
   void convertSettings.load()
   const provider = createHantProvider({
     speechToText: ctx.speechToText,
@@ -983,6 +1024,7 @@ export function apply(ctx, config) {
     }
     try {
       registerConvertRoutes(scope, convertSettings, warn)
+      registerUiSettingsRoutes(scope, uiSettings, warn)
       registerClientTelemetryRoute(scope, join(cacheDir, 'telemetry-client.jsonl'), warn)
       trace('convert routes registered')
     } catch (error) {

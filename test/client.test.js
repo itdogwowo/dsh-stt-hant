@@ -170,7 +170,7 @@ test('the bundle declares the package name the loader registers', () => {
   assert.equal(record.id, manifest.name)
 })
 
-test('activate registers the dictionaries, the speech namespace, and both slots', () => {
+test('activate registers the dictionaries, the speech namespace, the main panel and the default More entry', () => {
   const record = loadRecord()
   const plugin = record.factory((name) => {
     if (name === 'react') return createReact()
@@ -201,16 +201,16 @@ test('activate registers the dictionaries, the speech namespace, and both slots'
   assert.ok(injected.some((deps) => deps.length === 1 && deps[0] === 'remote.speech'), 'injects remote.speech')
   assert.ok(injected.some((deps) => deps.length === 1 && deps[0] === 'layout'), 'injects layout')
 
-  const sidebar = state.slots.find((row) => row.entry?.name === 'sidebar.panellist')
-  assert.ok(sidebar, 'registers the sidebar entry')
-  assert.equal(sidebar.entry.id, 'stt-hant')
-  assert.equal(sidebar.entry.locale, 'stt-hant')
-  assert.equal(sidebar.entry.order, 40)
-  assert.equal(typeof sidebar.entry.label, 'function')
-  assert.equal(sidebar.entry.label(), '語音輸入')
-
-  state.locale = 'en'
-  assert.equal(sidebar.entry.label(), 'Traditional Chinese voice', 'label follows the active locale')
+  // The console is a low-frequency surface: it starts inside the sidebar's
+  // More menu, not as a full-time row in the main panel list.
+  assert.equal(state.slots.find((row) => row.entry?.name === 'sidebar.panellist'), undefined,
+    'no full-time sidebar row by default')
+  const moreEntry = state.slots.find((row) => row.entry?.name === 'sidebar.panellist.actions')
+  assert.ok(moreEntry, 'registers a More menu row')
+  assert.equal(moreEntry.entry.id, 'stt-hant:entry')
+  assert.equal(moreEntry.entry.locale, 'stt-hant')
+  assert.equal(moreEntry.entry.order, -10)
+  assert.equal(typeof moreEntry.component, 'function')
 
   const panel = state.slots.find((row) => row.entry?.name === 'main')
   assert.ok(panel, 'registers the main panel')
@@ -223,6 +223,99 @@ test('activate registers the dictionaries, the speech namespace, and both slots'
   assert.equal(composer.entry.id, 'stt-hant-remote-voice')
   assert.equal(composer.entry.locale, 'stt-hant')
   assert.equal(typeof composer.component, 'function')
+})
+
+test('the default More row is a menuitem that dismisses the menu and opens the console', () => {
+  const elements = []
+  const record = loadRecord()
+  const plugin = record.factory((name) => {
+    if (name === 'react') return createReact(elements)
+    throw new Error(`unexpected require: ${name}`)
+  })
+  const { ctx, state } = createContext(undefined)
+  let selected = ''
+  let dismissals = 0
+  ctx.inject = (deps, callback) => {
+    if (deps.includes('layout')) {
+      return callback({ layout: { selectPanel(id) { selected = id } }, effect: ctx.effect })
+    }
+    if (deps.includes('remote.speech')) return callback({ remote: { speech: undefined }, effect: ctx.effect })
+    return callback({ effect: ctx.effect })
+  }
+  plugin.apply(ctx)
+
+  const more = state.slots.find((row) => row.entry?.name === 'sidebar.panellist.actions')
+  assert.ok(more)
+  const zh = state.dictionaries['stt-hant'].zh
+  more.component({
+    t: (key) => zh[key] ?? key,
+    onDismiss: () => { dismissals += 1 },
+  })
+  const button = elements.find((element) => element.type === 'button' && element.props?.role === 'menuitem')
+  assert.ok(button, 'the More row has a role=menuitem button for Menu keyboard navigation')
+  const label = elements.find((element) => element.props?.className === 'stt-more-row-label')
+  assert.deepEqual(label?.children, [zh['panel.title']])
+  button.props.onClick()
+  assert.equal(dismissals, 1, 'the menu dismisses itself before navigating')
+  assert.equal(selected, 'stt-hant', 'the row selects the always-registered main panel')
+})
+
+test('the entry position switch moves the launcher between More and the sidebar and persists it', async () => {
+  let preference = 'more'
+  const { elements, requests, zh, render, state } = mountConsole({
+    respond: (url, body) => {
+      if (url.includes('/stt-hant/ui-settings')) {
+        if (body?.sidebarPlacement === 'sidebar' || body?.sidebarPlacement === 'more') preference = body.sidebarPlacement
+        return { settings: { sidebarPlacement: preference } }
+      }
+      if (url.includes('/stt-hant/convert-settings')) {
+        return { settings: { enabled: true, variant: 's2hk', glossary: {} } }
+      }
+      return {}
+    },
+  })
+  await settle()
+  render()
+
+  const radios = () => elements.filter((element) =>
+    element.props?.role === 'radio' && element.props['data-group'] === 'placement')
+  assert.deepEqual(radios().map((radio) => radio.props['data-value']), ['more', 'sidebar'])
+  assert.deepEqual(radios().map((radio) => radio.props['aria-checked']), ['true', 'false'],
+    'the console starts tucked inside More')
+  assert.ok(!state.slots.some((row) => row.entry?.name === 'sidebar.panellist'),
+    'no full-time sidebar row is registered in More mode')
+  assert.ok(state.slots.some((row) => row.entry?.name === 'sidebar.panellist.actions'),
+    'the More row is registered in More mode')
+
+  radios().find((radio) => radio.props['data-value'] === 'sidebar').props.onClick()
+  await settle()
+  assert.ok(requests.some((row) => row.method === 'POST' && row.url.includes('/stt-hant/ui-settings')
+    && row.body?.sidebarPlacement === 'sidebar'), 'the switch persists through the host route')
+  assert.equal(preference, 'sidebar')
+  assert.ok(state.slots.some((row) => row.entry?.name === 'sidebar.panellist' && row.entry?.id === 'stt-hant'),
+    'selecting In the sidebar registers the panel row')
+  render()
+  assert.deepEqual(radios().map((radio) => radio.props['aria-checked']), ['false', 'true'])
+  assert.equal(radios().find((radio) => radio.props['data-value'] === 'sidebar').children[0].children[0],
+    zh['placement.sidebar'])
+  assert.ok(zh['placement.moreNote'] && zh['placement.sidebarNote'])
+})
+
+test('a saved sidebar placement is restored when the client starts', async () => {
+  const { elements, render, state } = mountConsole({
+    respond: (url) => (url.includes('/stt-hant/ui-settings')
+      ? { settings: { sidebarPlacement: 'sidebar' } }
+      : {}),
+  })
+  assert.ok(!state.slots.some((row) => row.entry?.name === 'sidebar.panellist'),
+    'the safe More default is used until the saved preference arrives')
+  await settle()
+  render()
+  assert.ok(state.slots.some((row) => row.entry?.name === 'sidebar.panellist'),
+    'the saved sidebar placement is restored')
+  const radios = elements.filter((element) =>
+    element.props?.role === 'radio' && element.props['data-group'] === 'placement')
+  assert.deepEqual(radios.map((radio) => radio.props['aria-checked']), ['false', 'true'])
 })
 
 test('the console and composer render with the shared recording-key runtime', () => {
@@ -423,8 +516,8 @@ test('the conversion region is chosen by plain-language names', async () => {
     if (!groups.has(radio.props['data-group'])) groups.set(radio.props['data-group'], [])
     groups.get(radio.props['data-group']).push(radio)
   }
-  assert.deepEqual([...groups.keys()].sort(), ['input-priority', 'mode', 'region', 'scope'],
-    'input priority, recording mode, listening scope and region')
+  assert.deepEqual([...groups.keys()].sort(), ['input-priority', 'mode', 'placement', 'region', 'scope'],
+    'input priority, recording mode, listening scope, region and the sidebar entry position')
   for (const [group, radios] of groups) {
     assert.equal(radios.filter((radio) => radio.props['aria-checked'] === 'true').length, 1, `${group}: one checked option`)
     assert.ok(radios.every((radio) => radio.type === 'button' && radio.props.tabIndex !== undefined), `${group}: roving tabindex`)
@@ -727,7 +820,7 @@ function mountConsole({ storage = {}, speech = createSpeech(), respond, userAgen
   render()
   return {
     elements, requests, storage: sandbox.storage, zh: state.dictionaries['stt-hant'].zh,
-    speech, render, listeners: sandbox.listeners, timers,
+    speech, render, listeners: sandbox.listeners, timers, state,
   }
 }
 

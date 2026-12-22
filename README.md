@@ -9,7 +9,9 @@ from Simplified to Traditional. It is not listed in the console — one
 microphone at it. The sidebar entry opens a console that records a
 sample, shows the raw and converted text side by side, plays the recording back,
 and binds one set of recording keys that works from the keyboard or from a
-Bluetooth remote.
+Bluetooth remote. By default its launcher sits inside the sidebar's **More**
+menu (so it does not take a full-time panel row); a switch in the console's
+**Settings** tab moves it back to the main sidebar list and remembers the choice.
 
 - Host: recognition always runs on the shipped `sensevoice-local` model first;
   `sensevoice-hant` is a thin provider that applies the (panel-editable)
@@ -51,8 +53,10 @@ Bluetooth remote.
     helpers.
   The page listener steps aside while the stream is live, so one press never
   records twice.
-- Client: `sidebar.panellist` entry + `main` panel, using the existing
-  `ctx.remote.speech` calls. Plain-JS module factory, no build step. The console
+- Client: `main` panel plus a launcher that is either a `sidebar.panellist`
+  row or, by default, a `sidebar.panellist.actions` row in the sidebar's
+  **More** menu; using the existing `ctx.remote.speech` calls. Plain-JS module
+  factory, no build step. The console
   has three setting areas — **Features** (a test recording: which microphone it
   records from, the record button, the transcript, and one “where the text goes”
   choice — the draft, the focused window or the clipboard), **Devices** (one
@@ -60,8 +64,8 @@ Bluetooth remote.
   microphone and the optional remote microphone, each with its own recording
   key; the system card also holds that key's mode — toggle or push-to-talk — and
   its listening scope) and **Settings** (the recognizer and its language, one
-  Traditional-output switch with the region picker and the glossary, and the
-  versions) — plus one diagnostic area, **Key test**, which logs every capture
+  Traditional-output switch with the region picker and the glossary, the
+  entry-position switch, and the versions) — plus one diagnostic area, **Key test**, which logs every capture
   path for the remote's buttons. The two microphones never record together: a
   press opens exactly one of them, and a remote stream cancels a system
   recording of the same moment.
@@ -142,7 +146,8 @@ The console is three setting areas plus a diagnostic one, instead of one long
 column: **Features** (record a sample, read the result, choose where the text
 goes), **Devices** (the input priority, then the system microphone with its key
 and the optional remote microphone), **Settings** (the recognizer, Traditional
-output with a plain-language region picker and a glossary, and the versions) and
+output with a plain-language region picker and a glossary, the entry-position
+switch, and the versions) and
 **Key test** (press every remote button and see which ones the plugin hears).
 Every idea has exactly one control, in the one area that owns it. A summary
 strip stays above the tabs — microphone → recording key → output, plus the
